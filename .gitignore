@@ -1,0 +1,24 @@
+# Build output
+/bin/
+/web/dist/
+/web/.svelte-kit/
+
+# Dependencies
+/web/node_modules/
+
+# Runtime state
+/.rootlet/
+
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Test and profiling output
+/coverage/
+*.out
+*.prof
+
+# Logs and OS metadata
+*.log
+.DS_Store
