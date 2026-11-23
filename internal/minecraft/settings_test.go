@@ -20,7 +20,8 @@ func TestServerSettingsReturnsDefaultsBeforeFirstLaunch(t *testing.T) {
 	if settings.Exists {
 		t.Fatal("Exists = true, want false")
 	}
-	if settings.Properties["server-port"] != "25565" || settings.Properties["gamemode"] != "survival" {
+	if settings.Properties["server-port"] != "25565" || settings.Properties["gamemode"] != "survival" ||
+		settings.Properties["enable-rcon"] != "false" || settings.Properties["rcon.port"] != "25575" {
 		t.Fatalf("defaults are incomplete: %+v", settings.Properties)
 	}
 	if len(settings.Fields) != len(serverSettingFields) {
@@ -50,9 +51,12 @@ func TestUpdateServerSettingsPreservesUnmanagedContent(t *testing.T) {
 		t.Fatalf("ServerSettings() error = %v", err)
 	}
 	settings, err := manager.UpdateServerSettings(map[string]string{
-		"motd":        "Rootlet test",
-		"max-players": "24",
-		"pvp":         "false",
+		"motd":          "Rootlet test",
+		"max-players":   "24",
+		"pvp":           "false",
+		"enable-rcon":   "true",
+		"rcon.port":     "25580",
+		"rcon.password": "secret",
 	}, before.Revision)
 	if err != nil {
 		t.Fatalf("UpdateServerSettings() error = %v", err)
@@ -69,12 +73,16 @@ func TestUpdateServerSettingsPreservesUnmanagedContent(t *testing.T) {
 		"# custom operator note\r\n",
 		"max-players=24\r\n",
 		"pvp=false\r\n",
+		"enable-rcon=true\r\n",
+		"rcon.port=25580\r\n",
+		"rcon.password=secret\r\n",
 	} {
 		if !strings.Contains(content, expected) {
 			t.Fatalf("updated file does not contain %q:\n%s", expected, content)
 		}
 	}
-	if settings.Properties["motd"] != "Rootlet test" || settings.Properties["pvp"] != "false" {
+	if settings.Properties["motd"] != "Rootlet test" || settings.Properties["pvp"] != "false" ||
+		settings.Properties["rcon.password"] != "secret" {
 		t.Fatalf("saved values were not returned: %+v", settings.Properties)
 	}
 	if len(settings.UnknownKeys) != 1 || settings.UnknownKeys[0] != "modded-feature" {
@@ -100,6 +108,10 @@ func TestUpdateServerSettingsValidatesInput(t *testing.T) {
 	tests := []map[string]string{
 		{"unknown-setting": "value"},
 		{"server-port": "70000"},
+		{"rcon.port": "0"},
+		{"rcon.port": "65536"},
+		{"enable-rcon": "sometimes"},
+		{"rcon.password": "injected\nserver-port=1"},
 		{"view-distance": "far"},
 		{"difficulty": "impossible"},
 		{"online-mode": "sometimes"},
@@ -122,14 +134,67 @@ func TestUpdateServerSettingsValidatesInput(t *testing.T) {
 	}
 }
 
-func TestUpdateServerSettingsRequiresGeneratedFile(t *testing.T) {
+func TestServerSettingsRejectsEnabledRCONWithoutPassword(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "server.properties")
+	mustWrite(t, path, "enable-rcon=false\nrcon.password=\n")
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	settings, err := manager.ServerSettings()
+	if err != nil {
+		t.Fatalf("ServerSettings() error = %v", err)
+	}
+	if _, err := manager.UpdateServerSettings(map[string]string{"enable-rcon": "true"}, settings.Revision); err == nil {
+		t.Fatal("UpdateServerSettings() accepted enabled RCON without a password")
+	}
+	if _, err := manager.ReplaceServerProperties("enable-rcon=true\nrcon.password=\n", settings.Revision); err == nil {
+		t.Fatal("ReplaceServerProperties() accepted enabled RCON without a password")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read server.properties: %v", err)
+	}
+	if string(data) != "enable-rcon=false\nrcon.password=\n" {
+		t.Fatalf("invalid RCON update changed the file: %q", data)
+	}
+}
+
+func TestUpdateServerSettingsCreatesMissingFileFromEmptyRevision(t *testing.T) {
+	root := t.TempDir()
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	before, err := manager.ServerSettings()
+	if err != nil {
+		t.Fatalf("ServerSettings() error = %v", err)
+	}
+	after, err := manager.UpdateServerSettings(map[string]string{"motd": "Test"}, before.Revision)
+	if err != nil {
+		t.Fatalf("UpdateServerSettings() error = %v", err)
+	}
+	if !after.Exists || after.Properties["motd"] != "Test" {
+		t.Fatalf("created settings = %+v", after)
+	}
+	info, err := os.Stat(filepath.Join(root, "server.properties"))
+	if err != nil {
+		t.Fatalf("stat server.properties: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("permissions = %o, want 600", info.Mode().Perm())
+	}
+}
+
+func TestUpdateServerSettingsRejectsStaleMissingRevision(t *testing.T) {
 	manager, err := NewManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
-	_, err = manager.UpdateServerSettings(map[string]string{"motd": "Test"}, "missing")
-	if !errors.Is(err, ErrServerPropertiesNotFound) {
-		t.Fatalf("UpdateServerSettings() error = %v, want ErrServerPropertiesNotFound", err)
+	_, err = manager.UpdateServerSettings(map[string]string{"motd": "Test"}, documentRevision([]byte("stale")))
+	if !errors.Is(err, ErrServerSettingsConflict) {
+		t.Fatalf("UpdateServerSettings() error = %v, want ErrServerSettingsConflict", err)
 	}
 }
 

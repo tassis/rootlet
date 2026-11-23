@@ -2,7 +2,6 @@ package minecraft
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,25 +9,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	runtimejava "github.com/tassis/rootlet/internal/java"
+	rootletrcon "github.com/tassis/rootlet/internal/rcon"
+	rootsettings "github.com/tassis/rootlet/internal/settings"
 )
 
-const maxLogLines = 500
-
-type Config struct {
-	Jar                string   `json:"jar"`
-	Java               string   `json:"java"`
-	InitialMemory      string   `json:"initialMemory"`
-	MaxMemory          string   `json:"maxMemory"`
-	ExtraArgs          []string `json:"extraArgs,omitempty"`
-	RCONAddress        string   `json:"rconAddress,omitempty"`
-	RCONPassword       string   `json:"rconPassword,omitempty"`
-	StopTimeoutSeconds int      `json:"stopTimeoutSeconds,omitempty"`
-}
+const (
+	maxLogLines      = 10_000
+	maxLogBatchLines = 1_000
+	stopTimeout      = 30 * time.Second
+)
 
 type RCONStatus struct {
 	Enabled     bool   `json:"enabled"`
@@ -38,42 +33,6 @@ type RCONStatus struct {
 	LastCheck   string `json:"lastCheck,omitempty"`
 	PlayerCount int    `json:"playerCount"`
 	MaxPlayers  int    `json:"maxPlayers"`
-}
-
-type Snapshot struct {
-	Name             string     `json:"name"`
-	Root             string     `json:"root"`
-	Status           string     `json:"status"`
-	PID              int        `json:"pid,omitempty"`
-	StartedAt        string     `json:"startedAt,omitempty"`
-	Jar              string     `json:"jar,omitempty"`
-	JarCandidates    []string   `json:"jarCandidates"`
-	Java             string     `json:"java"`
-	InitialMemory    string     `json:"initialMemory"`
-	MaxMemory        string     `json:"maxMemory"`
-	PropertiesExists bool       `json:"propertiesExists"`
-	EULAAccepted     bool       `json:"eulaAccepted"`
-	MOTD             string     `json:"motd,omitempty"`
-	Port             int        `json:"port"`
-	MaxPlayers       int        `json:"maxPlayers"`
-	Players          []string   `json:"players"`
-	Logs             []string   `json:"logs"`
-	RCON             RCONStatus `json:"rcon"`
-}
-
-type OverviewSnapshot struct {
-	Name             string   `json:"name"`
-	Root             string   `json:"root"`
-	Jar              string   `json:"jar,omitempty"`
-	JarCandidates    []string `json:"jarCandidates"`
-	Java             string   `json:"java"`
-	InitialMemory    string   `json:"initialMemory"`
-	MaxMemory        string   `json:"maxMemory"`
-	PropertiesExists bool     `json:"propertiesExists"`
-	EULAAccepted     bool     `json:"eulaAccepted"`
-	MOTD             string   `json:"motd,omitempty"`
-	Port             int      `json:"port"`
-	MaxPlayers       int      `json:"maxPlayers"`
 }
 
 type RuntimeSnapshot struct {
@@ -86,24 +45,31 @@ type RuntimeSnapshot struct {
 }
 
 type LogBatch struct {
-	Cursor uint64   `json:"cursor"`
-	Lines  []string `json:"lines"`
-	Reset  bool     `json:"reset"`
+	Cursor  uint64   `json:"cursor"`
+	Lines   []string `json:"lines"`
+	Reset   bool     `json:"reset"`
+	HasMore bool     `json:"hasMore"`
 }
 
 type Manager struct {
 	root          string
-	config        Config
 	mu            sync.Mutex
+	instanceMu    sync.Mutex
 	settingsMu    sync.Mutex
 	cmd           *exec.Cmd
 	stdin         io.WriteCloser
+	stopCommand   string
+	driver        string
 	startedAt     time.Time
 	logs          *logBuffer
 	status        string
 	players       []string
 	rcon          RCONStatus
+	rconClient    *rootletrcon.Client
 	lastRCONCheck time.Time
+	stopDeadline  time.Time
+	javaMu        sync.RWMutex
+	javaInventory JavaRuntimeInventory
 }
 
 func NewManager(root string) (*Manager, error) {
@@ -120,88 +86,53 @@ func NewManager(root string) (*Manager, error) {
 		return nil, fmt.Errorf("root is not a directory: %s", absRoot)
 	}
 
-	config := Config{
-		InitialMemory:      "1G",
-		MaxMemory:          "2G",
-		StopTimeoutSeconds: 30,
+	javaInventory, err := newLocalJavaRuntimeInventory(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("initialize Java runtime inventory: %w", err)
 	}
-	if err := loadConfig(absRoot, &config); err != nil {
+	return &Manager{
+		root:          absRoot,
+		logs:          newLogBuffer(),
+		status:        "offline",
+		players:       []string{},
+		rconClient:    &rootletrcon.Client{Timeout: 2 * time.Second, IdleTimeout: 100 * time.Millisecond},
+		javaInventory: javaInventory,
+	}, nil
+}
+
+func newLocalJavaRuntimeInventory(root string) (JavaRuntimeInventory, error) {
+	store, err := rootsettings.New(root)
+	if err != nil {
 		return nil, err
 	}
+	return runtimejava.NewService(func() (string, error) {
+		document, err := store.Load()
+		if err != nil {
+			return "", err
+		}
+		return document.Java.EffectiveManagedDirectory, nil
+	}, runtimejava.NewDiscoverer(), nil, nil), nil
+}
 
-	candidates := discoverJars(absRoot)
-	if config.Jar == "" && len(candidates) > 0 {
-		config.Jar = candidates[0]
+// SetJavaRuntimeInventory makes launch resolution share the application's local inventory provider.
+func (m *Manager) SetJavaRuntimeInventory(provider JavaRuntimeInventory) {
+	if provider == nil {
+		return
 	}
-	if config.Java == "" {
-		config.Java = resolveJava(absRoot)
-	}
+	m.javaMu.Lock()
+	m.javaInventory = provider
+	m.javaMu.Unlock()
+}
 
-	return &Manager{
-		root:    absRoot,
-		config:  config,
-		logs:    newLogBuffer(),
-		status:  "offline",
-		players: []string{},
-	}, nil
+func (m *Manager) localJavaRuntimeInventory() JavaRuntimeInventory {
+	m.javaMu.RLock()
+	provider := m.javaInventory
+	m.javaMu.RUnlock()
+	return provider
 }
 
 func (m *Manager) Root() string {
 	return m.root
-}
-
-func (m *Manager) Snapshot() Snapshot {
-	overview := m.Overview()
-	runtime := m.Runtime()
-	return Snapshot{
-		Name:             overview.Name,
-		Root:             overview.Root,
-		Status:           runtime.Status,
-		PID:              runtime.PID,
-		StartedAt:        runtime.StartedAt,
-		Jar:              overview.Jar,
-		JarCandidates:    overview.JarCandidates,
-		Java:             overview.Java,
-		InitialMemory:    overview.InitialMemory,
-		MaxMemory:        overview.MaxMemory,
-		PropertiesExists: overview.PropertiesExists,
-		EULAAccepted:     overview.EULAAccepted,
-		MOTD:             overview.MOTD,
-		Port:             overview.Port,
-		MaxPlayers:       runtime.MaxPlayers,
-		Players:          runtime.Players,
-		Logs:             m.logs.Lines(),
-		RCON:             runtime.RCON,
-	}
-}
-
-func (m *Manager) Overview() OverviewSnapshot {
-	m.mu.Lock()
-	config := m.config
-	m.mu.Unlock()
-
-	properties, propertiesExists := readProperties(filepath.Join(m.root, "server.properties"))
-	port := intProperty(properties, "server-port", 25565)
-	maxPlayers := intProperty(properties, "max-players", 20)
-	name := filepath.Base(m.root)
-	if name == "." || name == string(filepath.Separator) {
-		name = "Minecraft Server"
-	}
-
-	return OverviewSnapshot{
-		Name:             name,
-		Root:             m.root,
-		Jar:              config.Jar,
-		JarCandidates:    discoverJars(m.root),
-		Java:             config.Java,
-		InitialMemory:    config.InitialMemory,
-		MaxMemory:        config.MaxMemory,
-		PropertiesExists: propertiesExists,
-		EULAAccepted:     eulaAccepted(filepath.Join(m.root, "eula.txt")),
-		MOTD:             properties["motd"],
-		Port:             port,
-		MaxPlayers:       maxPlayers,
-	}
 }
 
 func (m *Manager) Runtime() RuntimeSnapshot {
@@ -235,36 +166,28 @@ func (m *Manager) Start() error {
 	if m.cmd != nil || m.status != "offline" || m.rcon.Connected {
 		return errors.New("server is already running")
 	}
-	if m.config.Jar == "" {
-		return errors.New("no server JAR found in the managed root")
+	state := m.loadInstanceState(context.Background())
+	if state.manifestError != nil {
+		return fmt.Errorf("resolve instance launch: %w", state.manifestError)
 	}
-
-	jar := filepath.Clean(m.config.Jar)
-	if filepath.IsAbs(jar) || jar == ".." || strings.HasPrefix(jar, ".."+string(filepath.Separator)) {
-		return errors.New("configured JAR must be inside the managed root")
+	if state.configError != nil {
+		return fmt.Errorf("resolve instance launch: %w", state.configError)
 	}
-	jarPath := filepath.Join(m.root, jar)
-	if info, err := os.Stat(jarPath); err != nil || info.IsDir() {
-		return fmt.Errorf("server JAR is unavailable: %s", jar)
+	if state.launchError != nil {
+		return fmt.Errorf("resolve instance launch: %w", state.launchError)
 	}
-	if !javaAvailable(m.config.Java) {
-		return fmt.Errorf("java runtime is unavailable: %s", m.config.Java)
-	}
-
-	args := []string{"-Xms" + m.config.InitialMemory, "-Xmx" + m.config.MaxMemory}
-	args = append(args, m.config.ExtraArgs...)
-	args = append(args, "-jar", jar, "nogui")
-
-	cmd := exec.Command(m.config.Java, args...)
-	cmd.Dir = m.root
+	cmd := exec.Command(state.spec.Command, state.spec.Args...)
+	cmd.Dir = state.spec.Dir
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return fmt.Errorf("open server input: %w", err)
 	}
 	cmd.Stdout = m.logs
 	cmd.Stderr = m.logs
+	previousLogs := m.logs.reset()
 
 	if err := cmd.Start(); err != nil {
+		m.logs.restore(previousLogs)
 		stdin.Close()
 		m.status = "offline"
 		return fmt.Errorf("start server: %w", err)
@@ -272,9 +195,12 @@ func (m *Manager) Start() error {
 
 	m.cmd = cmd
 	m.stdin = stdin
+	m.stopCommand = state.stopCommand
+	m.driver = state.document.Service.Type
 	m.startedAt = time.Now()
 	m.status = "starting"
-	m.logs.Append(fmt.Sprintf("[Rootlet] Started %s with PID %d", jar, cmd.Process.Pid))
+	m.stopDeadline = time.Time{}
+	m.logs.Append(fmt.Sprintf("[Rootlet] Started %s with PID %d", state.target, cmd.Process.Pid))
 	go m.wait(cmd)
 	return nil
 }
@@ -289,11 +215,14 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.status = "stopping"
 	cmd := m.cmd
 	stdin := m.stdin
-	timeout := time.Duration(m.config.StopTimeoutSeconds) * time.Second
+	command := m.stopCommand
+	driver := m.driver
+	timeout := stopTimeout
+	m.stopDeadline = time.Now().Add(timeout)
 	m.mu.Unlock()
 
 	settings := m.rconSettings()
-	if settings.enabled && settings.password != "" {
+	if driver != CustomDriverID && settings.enabled && settings.password != "" {
 		_, err := m.executeRCON(ctx, settings, "stop")
 		if err == nil {
 			m.logs.Append("[Rootlet] Stop requested through RCON")
@@ -305,7 +234,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		m.logs.Append("[Rootlet] RCON stop failed, falling back to stdin: " + err.Error())
 	}
 	if stdin != nil {
-		if _, err := io.WriteString(stdin, "stop\n"); err == nil {
+		if _, err := io.WriteString(stdin, command+"\n"); err == nil {
 			m.logs.Append("[Rootlet] Stop requested through stdin")
 			if cmd != nil {
 				go m.killAfter(cmd, timeout)
@@ -317,6 +246,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	if m.status == "stopping" {
 		m.status = previousStatus
+		m.stopDeadline = time.Time{}
 	}
 	m.mu.Unlock()
 	return errors.New("unable to deliver the stop command")
@@ -334,13 +264,14 @@ func (m *Manager) SendCommand(ctx context.Context, command string) error {
 	m.mu.Lock()
 	status := m.status
 	stdin := m.stdin
+	driver := m.driver
 	m.mu.Unlock()
 	if status == "offline" || status == "stopping" {
 		return errors.New("server is not accepting commands")
 	}
 
 	settings := m.rconSettings()
-	if settings.enabled && settings.password != "" {
+	if driver != CustomDriverID && settings.enabled && settings.password != "" {
 		response, err := m.executeRCON(ctx, settings, command)
 		if err == nil {
 			m.logs.Append("> " + command)
@@ -371,67 +302,30 @@ func (m *Manager) wait(cmd *exec.Cmd) {
 	err := cmd.Wait()
 
 	m.mu.Lock()
+	stopped := false
 	if m.cmd == cmd {
+		stopped = true
 		m.cmd = nil
 		m.stdin = nil
+		m.stopCommand = ""
+		m.driver = ""
 		m.startedAt = time.Time{}
 		m.status = "offline"
+		m.stopDeadline = time.Time{}
 		m.players = []string{}
 		m.rcon.Connected = false
 		m.rcon.PlayerCount = 0
 	}
 	m.mu.Unlock()
+	if stopped {
+		_ = m.rconClient.Close()
+	}
 
 	if err != nil {
 		m.logs.Append("[Rootlet] Server exited: " + err.Error())
 		return
 	}
 	m.logs.Append("[Rootlet] Server stopped")
-}
-
-func loadConfig(root string, config *Config) error {
-	data, err := os.ReadFile(filepath.Join(root, ".rootlet", "config.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read config: %w", err)
-	}
-	if err := json.Unmarshal(data, config); err != nil {
-		return fmt.Errorf("parse config: %w", err)
-	}
-	if config.Java == "" {
-		config.Java = resolveJava(root)
-	}
-	if config.InitialMemory == "" {
-		config.InitialMemory = "1G"
-	}
-	if config.MaxMemory == "" {
-		config.MaxMemory = "2G"
-	}
-	if config.StopTimeoutSeconds <= 0 {
-		config.StopTimeoutSeconds = 30
-	}
-	return nil
-}
-
-func resolveJava(root string) string {
-	executable := "java"
-	if runtime.GOOS == "windows" {
-		executable = "java.exe"
-	}
-	for _, candidate := range []string{
-		filepath.Join(root, ".rootlet", "runtime", "java", "bin", executable),
-		filepath.Join(root, "runtime", "java", "bin", executable),
-	} {
-		if javaAvailable(candidate) {
-			return candidate
-		}
-	}
-	if candidate, err := exec.LookPath(executable); err == nil {
-		return candidate
-	}
-	return executable
 }
 
 func javaAvailable(java string) bool {
@@ -460,40 +354,6 @@ func (m *Manager) killAfter(cmd *exec.Cmd, timeout time.Duration) {
 	if stillRunning && cmd.Process != nil {
 		m.logs.Append("[Rootlet] Graceful stop timed out; terminating the server process")
 		_ = cmd.Process.Kill()
-	}
-}
-
-func discoverJars(root string) []string {
-	matches, err := filepath.Glob(filepath.Join(root, "*.jar"))
-	if err != nil {
-		return []string{}
-	}
-
-	result := make([]string, 0, len(matches))
-	for _, match := range matches {
-		name := filepath.Base(match)
-		lower := strings.ToLower(name)
-		if strings.Contains(lower, "installer") || strings.Contains(lower, "sources") {
-			continue
-		}
-		result = append(result, name)
-	}
-
-	sort.SliceStable(result, func(i, j int) bool {
-		return jarPriority(result[i]) < jarPriority(result[j])
-	})
-	return result
-}
-
-func jarPriority(name string) string {
-	lower := strings.ToLower(name)
-	switch lower {
-	case "server.jar":
-		return "0" + lower
-	case "fabric-server-launch.jar":
-		return "1" + lower
-	default:
-		return "2" + lower
 	}
 }
 
@@ -536,8 +396,32 @@ type logBuffer struct {
 	cursor  uint64
 }
 
+type logBufferState struct {
+	lines   []string
+	partial string
+	cursor  uint64
+}
+
 func newLogBuffer() *logBuffer {
 	return &logBuffer{lines: make([]string, 0, maxLogLines)}
+}
+
+func (b *logBuffer) reset() logBufferState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	state := logBufferState{lines: append([]string(nil), b.lines...), partial: b.partial, cursor: b.cursor}
+	b.lines = b.lines[:0]
+	b.partial = ""
+	b.cursor++
+	return state
+}
+
+func (b *logBuffer) restore(state logBufferState) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.lines = append(b.lines[:0], state.lines...)
+	b.partial = state.partial
+	b.cursor = state.cursor
 }
 
 func (b *logBuffer) Write(data []byte) (int, error) {
@@ -575,8 +459,11 @@ func (b *logBuffer) After(after uint64) LogBatch {
 	if reset {
 		after = start
 	}
-	lines := append([]string{}, b.lines[int(after-start):]...)
-	return LogBatch{Cursor: b.cursor, Lines: lines, Reset: reset}
+	offset := int(after - start)
+	end := min(offset+maxLogBatchLines, len(b.lines))
+	lines := append([]string{}, b.lines[offset:end]...)
+	cursor := start + uint64(end)
+	return LogBatch{Cursor: cursor, Lines: lines, Reset: reset, HasMore: cursor < b.cursor}
 }
 
 func (b *logBuffer) Lines() []string {

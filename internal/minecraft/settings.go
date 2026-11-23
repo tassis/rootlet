@@ -66,6 +66,9 @@ var serverSettingFields = []ServerSettingField{
 	{Key: "allow-nether", Group: "gameplay", Label: "Allow Nether", Type: "boolean", Default: "true", Description: "Enable travel through Nether portals."},
 	{Key: "server-port", Group: "network", Label: "Server port", Type: "number", Default: "25565", Description: "TCP port used by Minecraft clients.", Min: intPointer(1), Max: intPointer(65535)},
 	{Key: "server-ip", Group: "network", Label: "Bind address", Type: "text", Default: "", Description: "Local IP to bind. Leave blank to listen on all available interfaces."},
+	{Key: "enable-rcon", Group: "network", Label: "RCON remote console", Type: "boolean", Default: "false", Description: "Allow Rootlet to send commands and read the live player list over RCON."},
+	{Key: "rcon.port", Group: "network", Label: "RCON port", Type: "number", Default: "25575", Description: "TCP port used by the RCON console. Keep it protected by the host firewall.", Min: intPointer(1), Max: intPointer(65535)},
+	{Key: "rcon.password", Group: "network", Label: "RCON password", Type: "password", Default: "", Description: "Secret Rootlet uses to authenticate. Required when RCON is enabled."},
 	{Key: "view-distance", Group: "performance", Label: "View distance", Type: "number", Default: "10", Description: "Chunk radius sent to each player. Lower values reduce server load.", Min: intPointer(3), Max: intPointer(32)},
 	{Key: "simulation-distance", Group: "performance", Label: "Simulation distance", Type: "number", Default: "10", Description: "Chunk radius in which entities and game ticks remain active.", Min: intPointer(3), Max: intPointer(32)},
 }
@@ -132,6 +135,9 @@ func (m *Manager) ReplaceServerProperties(raw, revision string) (ServerSettings,
 	if !utf8.ValidString(raw) {
 		return ServerSettings{}, validationError("server.properties must be valid UTF-8 text")
 	}
+	if err := validateRCONProperties(parsePropertyDocument(raw)); err != nil {
+		return ServerSettings{}, err
+	}
 	m.settingsMu.Lock()
 	defer m.settingsMu.Unlock()
 	path := filepath.Join(m.root, "server.properties")
@@ -172,11 +178,25 @@ func (m *Manager) UpdateServerSettings(updates map[string]string, revision strin
 	if err != nil {
 		return ServerSettings{}, err
 	}
+	effective := parsePropertyDocument(string(data))
+	for key, value := range validated {
+		effective[key] = value
+	}
+	if err := validateRCONProperties(effective); err != nil {
+		return ServerSettings{}, err
+	}
 	updated := updatePropertyDocument(string(data), validated)
 	if err := writeFileAtomically(path, []byte(updated)); err != nil {
 		return ServerSettings{}, err
 	}
 	return m.serverSettingsLocked()
+}
+
+func validateRCONProperties(properties map[string]string) error {
+	if strings.EqualFold(properties["enable-rcon"], "true") && strings.TrimSpace(properties["rcon.password"]) == "" {
+		return validationError("RCON password is required when RCON is enabled")
+	}
+	return nil
 }
 
 func readSettingsRevision(path, revision string) ([]byte, error) {
@@ -185,7 +205,10 @@ func readSettingsRevision(path, revision string) ([]byte, error) {
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrServerPropertiesNotFound
+		if documentRevision(nil) != revision {
+			return nil, ErrServerSettingsConflict
+		}
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read server.properties: %w", err)
@@ -260,7 +283,7 @@ func validateSetting(field ServerSettingField, value string) (string, error) {
 			}
 		}
 		return "", fmt.Errorf("%s has an unsupported value", field.Label)
-	case "text":
+	case "text", "password":
 		if len(value) > 1024 {
 			return "", fmt.Errorf("%s is too long", field.Label)
 		}
@@ -298,6 +321,14 @@ func validateBindAddress(value string) error {
 }
 
 func updatePropertyDocument(document string, updates map[string]string) string {
+	orderedKeys := make([]string, 0, len(serverSettingFields))
+	for _, field := range serverSettingFields {
+		orderedKeys = append(orderedKeys, field.Key)
+	}
+	return updateOrderedProperties(document, updates, orderedKeys)
+}
+
+func updateOrderedProperties(document string, updates map[string]string, orderedKeys []string) string {
 	lines := strings.SplitAfter(document, "\n")
 	lineEnding := "\n"
 	if strings.Contains(document, "\r\n") {
@@ -311,8 +342,7 @@ func updatePropertyDocument(document string, updates map[string]string) string {
 			}
 		}
 	}
-	for _, field := range serverSettingFields {
-		key := field.Key
+	for _, key := range orderedKeys {
 		value, updating := updates[key]
 		if !updating {
 			continue
@@ -348,36 +378,43 @@ func propertyLineKey(line string) (string, bool) {
 }
 
 func writeFileAtomically(path string, data []byte) error {
+	name := filepath.Base(path)
 	info, err := os.Lstat(path)
-	if err != nil {
-		return fmt.Errorf("inspect server.properties: %w", err)
+	mode := os.FileMode(0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		info = nil
+	} else if err != nil {
+		return fmt.Errorf("inspect %s: %w", name, err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("refusing to replace a symlinked server.properties")
+	if info != nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to replace a symlinked %s", name)
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".server.properties-*")
+	if info != nil {
+		mode = info.Mode().Perm()
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+name+"-*")
 	if err != nil {
-		return fmt.Errorf("create temporary server.properties: %w", err)
+		return fmt.Errorf("create temporary %s: %w", name, err)
 	}
 	temporaryPath := temporary.Name()
 	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(info.Mode().Perm()); err != nil {
+	if err := temporary.Chmod(mode); err != nil {
 		temporary.Close()
-		return fmt.Errorf("set server.properties permissions: %w", err)
+		return fmt.Errorf("set %s permissions: %w", name, err)
 	}
 	if _, err := temporary.Write(data); err != nil {
 		temporary.Close()
-		return fmt.Errorf("write server.properties: %w", err)
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
-		return fmt.Errorf("sync server.properties: %w", err)
+		return fmt.Errorf("sync %s: %w", name, err)
 	}
 	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close server.properties: %w", err)
+		return fmt.Errorf("close %s: %w", name, err)
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {
-		return fmt.Errorf("replace server.properties: %w", err)
+		return fmt.Errorf("replace %s: %w", name, err)
 	}
 	if directory, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = directory.Sync()

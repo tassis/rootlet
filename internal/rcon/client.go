@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -24,12 +25,24 @@ var ErrAuthentication = errors.New("rcon authentication failed")
 type Client struct {
 	Timeout     time.Duration
 	IdleTimeout time.Duration
+
+	mu       sync.Mutex
+	conn     net.Conn
+	address  string
+	password string
+	nextID   int32
 }
 
-func (c Client) Execute(ctx context.Context, address, password, command string) (string, error) {
+func (c *Client) Execute(ctx context.Context, address, password, command string) (string, error) {
 	if command == "" {
 		return "", errors.New("rcon command cannot be empty")
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	timeout := c.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -39,34 +52,28 @@ func (c Client) Execute(ctx context.Context, address, password, command string) 
 		idleTimeout = 100 * time.Millisecond
 	}
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", address)
+	conn, err := c.connect(ctx, address, password, timeout)
 	if err != nil {
-		return "", fmt.Errorf("connect to rcon: %w", err)
+		return "", err
 	}
-	defer conn.Close()
 	if err := setDeadline(ctx, conn, timeout); err != nil {
+		c.closeLocked()
 		return "", err
 	}
 
-	const authID = int32(1)
-	if err := writePacket(conn, authID, packetTypeAuth, password); err != nil {
-		return "", fmt.Errorf("send rcon authentication: %w", err)
-	}
-	if err := authenticate(conn, authID); err != nil {
-		return "", err
-	}
-
-	const commandID = int32(2)
+	commandID := c.requestID()
 	if err := writePacket(conn, commandID, packetTypeCommand, command); err != nil {
+		c.closeLocked()
 		return "", fmt.Errorf("send rcon command: %w", err)
 	}
 
 	packet, err := readPacket(conn)
 	if err != nil {
+		c.closeLocked()
 		return "", fmt.Errorf("read rcon response: %w", err)
 	}
 	if packet.id != commandID || packet.packetType != packetTypeResponse {
+		c.closeLocked()
 		return "", fmt.Errorf("unexpected rcon response id=%d type=%d", packet.id, packet.packetType)
 	}
 
@@ -74,6 +81,7 @@ func (c Client) Execute(ctx context.Context, address, password, command string) 
 	response.WriteString(packet.body)
 	for response.Len() < maxResponseSize {
 		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+			c.closeLocked()
 			return response.String(), fmt.Errorf("set rcon idle deadline: %w", err)
 		}
 		packet, err = readPacket(conn)
@@ -83,15 +91,74 @@ func (c Client) Execute(ctx context.Context, address, password, command string) 
 				return response.String(), nil
 			}
 			if errors.Is(err, io.EOF) {
+				c.closeLocked()
 				return response.String(), nil
 			}
+			c.closeLocked()
 			return response.String(), fmt.Errorf("read additional rcon response: %w", err)
 		}
 		if packet.id == commandID && packet.packetType == packetTypeResponse {
 			response.WriteString(packet.body)
 		}
 	}
+	c.closeLocked()
 	return response.String(), errors.New("rcon response exceeded size limit")
+}
+
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closeLocked()
+}
+
+func (c *Client) connect(ctx context.Context, address, password string, timeout time.Duration) (net.Conn, error) {
+	if c.conn != nil && c.address == address && c.password == password {
+		return c.conn, nil
+	}
+	_ = c.closeLocked()
+
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("connect to rcon: %w", err)
+	}
+	if err := setDeadline(ctx, conn, timeout); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	authID := c.requestID()
+	if err := writePacket(conn, authID, packetTypeAuth, password); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("send rcon authentication: %w", err)
+	}
+	if err := authenticate(conn, authID); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	c.conn = conn
+	c.address = address
+	c.password = password
+	return conn, nil
+}
+
+func (c *Client) requestID() int32 {
+	c.nextID++
+	if c.nextID <= 0 {
+		c.nextID = 1
+	}
+	return c.nextID
+}
+
+func (c *Client) closeLocked() error {
+	if c.conn == nil {
+		return nil
+	}
+	err := c.conn.Close()
+	c.conn = nil
+	c.address = ""
+	c.password = ""
+	return err
 }
 
 func authenticate(conn net.Conn, authID int32) error {

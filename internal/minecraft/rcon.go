@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	rootletrcon "github.com/tassis/rootlet/internal/rcon"
 )
 
 const rconRefreshInterval = 1500 * time.Millisecond
@@ -35,11 +33,15 @@ func (m *Manager) Refresh(ctx context.Context) {
 
 	settings := m.rconSettings()
 	if !settings.enabled {
+		_ = m.rconClient.Close()
 		m.mu.Lock()
 		m.rcon = RCONStatus{}
 		m.players = []string{}
 		if m.cmd != nil && m.status == "starting" {
 			m.status = "online"
+		} else if m.cmd == nil && m.status == "stopping" {
+			m.status = "offline"
+			m.stopDeadline = time.Time{}
 		}
 		m.mu.Unlock()
 		return
@@ -51,6 +53,7 @@ func (m *Manager) Refresh(ctx context.Context) {
 		LastCheck: now.UTC().Format(time.RFC3339),
 	}
 	if settings.password == "" {
+		_ = m.rconClient.Close()
 		status.LastError = "rcon.password is empty"
 		m.updateRCONFailure(status)
 		return
@@ -74,6 +77,9 @@ func (m *Manager) Refresh(ctx context.Context) {
 	m.rcon = status
 	if m.status != "stopping" {
 		m.status = "online"
+	} else if m.cmd == nil && !m.stopDeadline.IsZero() && !now.Before(m.stopDeadline) {
+		m.status = "online"
+		m.stopDeadline = time.Time{}
 	}
 	if parseErr == nil {
 		m.players = players
@@ -88,6 +94,7 @@ func (m *Manager) updateRCONFailure(status RCONStatus) {
 	m.players = []string{}
 	if m.cmd == nil {
 		m.status = "offline"
+		m.stopDeadline = time.Time{}
 	} else if m.status != "stopping" {
 		m.status = "starting"
 	}
@@ -95,29 +102,15 @@ func (m *Manager) updateRCONFailure(status RCONStatus) {
 
 func (m *Manager) rconSettings() rconConnectionSettings {
 	properties, _ := readProperties(filepath.Join(m.root, "server.properties"))
-	m.mu.Lock()
-	config := m.config
-	m.mu.Unlock()
 
 	enabled := strings.EqualFold(properties["enable-rcon"], "true")
 	password := properties["rcon.password"]
-	if config.RCONPassword != "" {
-		password = config.RCONPassword
-		enabled = true
-	}
-	address := config.RCONAddress
-	if address != "" {
-		enabled = true
-	}
-	if address == "" {
-		address = net.JoinHostPort("127.0.0.1", strconv.Itoa(intProperty(properties, "rcon.port", 25575)))
-	}
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(intProperty(properties, "rcon.port", 25575)))
 	return rconConnectionSettings{enabled: enabled, address: address, password: password}
 }
 
 func (m *Manager) executeRCON(ctx context.Context, settings rconConnectionSettings, command string) (string, error) {
-	client := rootletrcon.Client{Timeout: 2 * time.Second, IdleTimeout: 100 * time.Millisecond}
-	return client.Execute(ctx, settings.address, settings.password, command)
+	return m.rconClient.Execute(ctx, settings.address, settings.password, command)
 }
 
 func (m *Manager) updatePlayerList(response string) {

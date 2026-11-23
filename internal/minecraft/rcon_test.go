@@ -84,12 +84,12 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 	}
 
 	manager.Refresh(context.Background())
-	snapshot := manager.Snapshot()
-	if snapshot.Status != "online" || !snapshot.RCON.Connected {
-		t.Fatalf("RCON did not become ready: %+v", snapshot)
+	runtime := manager.Runtime()
+	if runtime.Status != "online" || !runtime.RCON.Connected {
+		t.Fatalf("RCON did not become ready: %+v", runtime)
 	}
-	if len(snapshot.Players) != 2 || snapshot.Players[0] != "Alex" || snapshot.MaxPlayers != 20 {
-		t.Fatalf("players were not refreshed: %+v", snapshot)
+	if len(runtime.Players) != 2 || runtime.Players[0] != "Alex" || runtime.MaxPlayers != 20 {
+		t.Fatalf("players were not refreshed: %+v", runtime)
 	}
 
 	manager.mu.Lock()
@@ -97,12 +97,17 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 	manager.lastRCONCheck = time.Time{}
 	manager.mu.Unlock()
 	manager.Refresh(context.Background())
-	if manager.Snapshot().Status != "stopping" {
-		t.Fatalf("RCON refresh changed stopping status to %q", manager.Snapshot().Status)
+	if manager.Runtime().Status != "stopping" {
+		t.Fatalf("RCON refresh changed stopping status to %q", manager.Runtime().Status)
 	}
 	manager.mu.Lock()
-	manager.status = "online"
+	manager.stopDeadline = time.Now().Add(-time.Second)
+	manager.lastRCONCheck = time.Time{}
 	manager.mu.Unlock()
+	manager.Refresh(context.Background())
+	if manager.Runtime().Status != "online" {
+		t.Fatalf("status = %q, want online after external stop timeout", manager.Runtime().Status)
+	}
 
 	if err := manager.Stop(context.Background()); err != nil {
 		t.Fatalf("Stop() error = %v", err)
@@ -117,8 +122,8 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 	manager.lastRCONCheck = time.Time{}
 	manager.mu.Unlock()
 	manager.Refresh(context.Background())
-	if manager.Snapshot().Status != "offline" {
-		t.Fatalf("status = %q, want offline", manager.Snapshot().Status)
+	if manager.Runtime().Status != "offline" {
+		t.Fatalf("status = %q, want offline", manager.Runtime().Status)
 	}
 }
 
@@ -138,22 +143,22 @@ func serveMinecraftRCON(t *testing.T, listener net.Listener, done chan<- struct{
 			continue
 		}
 		_ = writeTestPacket(conn, authID, 2, "")
-		commandID, _, command, err := readTestPacket(conn)
-		if err != nil {
-			conn.Close()
-			continue
-		}
-		switch command {
-		case "list":
-			_ = writeTestPacket(conn, commandID, 0, "There are 2 of a max of 20 players online: Alex, Steve")
-			conn.Close()
-		case "stop":
-			_ = writeTestPacket(conn, commandID, 0, "Stopping the server")
-			conn.Close()
-			return
-		default:
-			_ = writeTestPacket(conn, commandID, 0, "unknown")
-			conn.Close()
+		for {
+			commandID, _, command, err := readTestPacket(conn)
+			if err != nil {
+				conn.Close()
+				break
+			}
+			switch command {
+			case "list":
+				_ = writeTestPacket(conn, commandID, 0, "There are 2 of a max of 20 players online: Alex, Steve")
+			case "stop":
+				_ = writeTestPacket(conn, commandID, 0, "Stopping the server")
+				conn.Close()
+				return
+			default:
+				_ = writeTestPacket(conn, commandID, 0, "unknown")
+			}
 		}
 	}
 }

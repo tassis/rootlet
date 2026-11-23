@@ -47,6 +47,61 @@ func TestExecuteAuthenticatesAndCollectsResponsePackets(t *testing.T) {
 	}
 }
 
+func TestExecuteReusesAuthenticatedConnection(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		_ = listener.Close()
+		defer conn.Close()
+		auth, err := readPacket(conn)
+		if err != nil {
+			t.Errorf("read auth packet: %v", err)
+			return
+		}
+		_ = writePacket(conn, auth.id, packetTypeCommand, "")
+		for index, want := range []string{"list", "say hello"} {
+			command, err := readPacket(conn)
+			if err != nil {
+				t.Errorf("read command %d: %v", index, err)
+				return
+			}
+			if command.packetType != packetTypeCommand || command.body != want {
+				t.Errorf("command %d = %+v, want %q", index, command, want)
+				return
+			}
+			_ = writePacket(conn, command.id, packetTypeResponse, want+" response")
+		}
+	}()
+
+	client := Client{Timeout: time.Second, IdleTimeout: 20 * time.Millisecond}
+	for _, command := range []string{"list", "say hello"} {
+		response, err := client.Execute(context.Background(), listener.Addr().String(), "secret", command)
+		if err != nil {
+			t.Fatalf("Execute(%q) error = %v", command, err)
+		}
+		if response != command+" response" {
+			t.Fatalf("Execute(%q) = %q", command, response)
+		}
+	}
+	if err := client.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("persistent RCON server did not finish")
+	}
+}
+
 func TestExecuteRejectsBadPassword(t *testing.T) {
 	address, closeServer := startTestServer(t, func(conn net.Conn) {
 		_, err := readPacket(conn)
