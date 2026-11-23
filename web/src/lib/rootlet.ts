@@ -12,19 +12,62 @@ export interface RCONStatus {
   maxPlayers: number;
 }
 
-export interface Overview {
+export type ReadinessState = 'ready' | 'missing' | 'blocked' | 'inactive' | 'unknown';
+export type SetupAction = 'manifest' | 'driver' | 'launch' | 'server' | 'eula' | 'rcon';
+
+export interface DriverDescriptor {
+  id?: string;
+  label?: string;
+  capabilities: string[];
+}
+
+export interface ManifestStatus {
+  exists: boolean;
+  valid: boolean;
+  error?: string;
+}
+
+export interface LaunchSummary {
+  ready: boolean;
+  type?: string;
+  java?: string;
+  javaRuntime?: string;
+  javaSource?: string;
+  javaVendor?: string;
+  javaRuntimeVersion?: string;
+  javaVersion?: number;
+  initialMemory?: string;
+  maximumMemory?: string;
+  jvmArgs: string[];
+  serverArgs: string[];
+  target?: string;
+  resolvedCommand: string[];
+  error?: string;
+}
+
+export interface ReadinessCheck {
+  id: string;
+  state: ReadinessState;
+  label: string;
+  detail?: string;
+  action?: SetupAction;
+}
+
+export interface InstanceFact {
+  key: string;
+  value: string;
+}
+
+export interface Instance {
   name: string;
+  version?: string;
   root: string;
-  jar?: string;
-  jarCandidates: string[];
-  java: string;
-  initialMemory: string;
-  maxMemory: string;
-  propertiesExists: boolean;
-  eulaAccepted: boolean;
-  motd?: string;
-  port: number;
-  maxPlayers: number;
+  manifest: ManifestStatus;
+  driver: DriverDescriptor;
+  launch: LaunchSummary;
+  readiness: ReadinessCheck[];
+  facts: InstanceFact[];
+  configured: boolean;
 }
 
 export interface Runtime {
@@ -40,19 +83,23 @@ export interface LogBatch {
   cursor: number;
   lines: string[];
   reset: boolean;
+  hasMore: boolean;
 }
 
-export const fallbackOverview: Overview = {
-  name: 'Minecraft Server',
+export const fallbackInstance: Instance = {
+  name: 'Server Instance',
   root: 'Connecting...',
-  jarCandidates: [],
-  java: 'java',
-  initialMemory: '1G',
-  maxMemory: '2G',
-  propertiesExists: false,
-  eulaAccepted: false,
-  port: 25565,
-  maxPlayers: 20
+  manifest: { exists: false, valid: false },
+  driver: { capabilities: [] },
+  launch: {
+    ready: false,
+    jvmArgs: [],
+    serverArgs: [],
+    resolvedCommand: []
+  },
+  readiness: [],
+  facts: [],
+  configured: false
 };
 
 export const fallbackRuntime: Runtime = {
@@ -68,15 +115,15 @@ export const fallbackRuntime: Runtime = {
 };
 
 export interface ServerContext {
-  overview: Writable<Overview>;
+  instance: Writable<Instance>;
   runtime: Writable<Runtime>;
   logs: Writable<string[]>;
   loading: Writable<boolean>;
   actionPending: Writable<boolean>;
   settingsDirty: Writable<boolean>;
   refreshAll: () => Promise<void>;
-  refreshOverview: () => Promise<void>;
-  serverAction: (action: 'start' | 'stop') => Promise<void>;
+  refreshInstance: () => Promise<void>;
+  serverAction: (action: 'start' | 'stop') => Promise<boolean>;
   sendCommand: (command: string) => Promise<boolean>;
 }
 

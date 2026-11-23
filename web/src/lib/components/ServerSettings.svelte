@@ -46,6 +46,7 @@
   let rawDirty = $derived(raw !== originalRaw);
   let dirty = $derived(mode === 'editor' ? editorDirty : rawDirty);
   let dirtyAny = $derived(editorDirty || rawDirty);
+  let rconInvalid = $derived(mode === 'editor' && properties['enable-rcon'] === 'true' && !(properties['rcon.password'] ?? '').trim());
   let filteredFields = $derived(fields.filter((field) => {
     const needle = query.trim().toLowerCase();
     return !needle || `${field.label} ${field.key} ${field.description}`.toLowerCase().includes(needle);
@@ -105,7 +106,7 @@
   }
 
   async function saveSettings() {
-    if (!dirty || saving || !exists) return;
+    if (!dirty || saving || !exists || rconInvalid) return;
     const body: ServerSettingsUpdate = { revision };
     if (mode === 'raw') {
       body.raw = originalRaw.includes('\r\n') ? raw.replace(/\r?\n/g, '\r\n') : raw;
@@ -139,19 +140,13 @@
     <div>
       <div class="settings-kicker"><SlidersHorizontal size={14} /> SERVER.PROPERTIES</div>
       <h2>Server settings</h2>
-      <p>Common Minecraft settings. Changes are written without removing comments or mod-specific properties.</p>
+      <p>{loading ? 'Loading configuration' : rconInvalid ? 'RCON password required' : dirtyAny ? 'Unsaved changes' : 'Changes are saved'}</p>
     </div>
-    <div class="settings-tools">
-      {#if mode === 'editor'}
-        <label class="settings-search">
-          <Search size={15} />
-          <input bind:value={query} placeholder="Search settings" aria-label="Search server settings" />
-        </label>
-      {/if}
-      <div class="mode-switch" aria-label="Settings mode">
-        <button type="button" class={{ active: mode === 'editor' }} disabled={mode === 'raw' && dirtyAny} onclick={() => (mode = 'editor')}>Editor</button>
-        <button type="button" class={{ active: mode === 'raw' }} disabled={mode === 'editor' && dirtyAny} onclick={() => (mode = 'raw')}>Raw</button>
-      </div>
+    <div class="settings-actions">
+      <button type="button" class="secondary" disabled={!dirty || saving || !exists} onclick={resetChanges}><RotateCcw size={14} /> Reset</button>
+      <button type="button" class="primary" disabled={!dirty || saving || rconInvalid || !exists} onclick={saveSettings}>
+        {#if saving}<RefreshCw size={14} class="spin" /> Saving{:else}<Save size={14} /> Save{/if}
+      </button>
     </div>
   </div>
 
@@ -173,6 +168,16 @@
     </div>
   {:else}
     <div class={['settings-scroll', { 'raw-mode': mode === 'raw' }]}>
+      <div class="settings-tools">
+        <label class={['settings-search', { disabled: mode === 'raw' }]}>
+          <Search size={15} />
+          <input bind:value={query} disabled={mode === 'raw'} placeholder={mode === 'raw' ? 'Search unavailable in Raw mode' : 'Search settings'} aria-label="Search server settings" />
+        </label>
+        <div class="mode-switch" aria-label="Settings mode">
+          <button type="button" class={{ active: mode === 'editor' }} disabled={mode === 'raw' && dirtyAny} onclick={() => (mode = 'editor')}>Editor</button>
+          <button type="button" class={{ active: mode === 'raw' }} disabled={mode === 'editor' && dirtyAny} onclick={() => (mode = 'raw')}>Raw</button>
+        </div>
+      </div>
       {#if mode === 'raw'}
         <div class="raw-editor-head">
           <div>
@@ -201,9 +206,10 @@
               <h3>{groupNames[group]}</h3>
               <span>{filteredFields.filter((field) => field.group === group).length}</span>
             </div>
-            <div class="settings-grid">
-              {#each filteredFields.filter((field) => field.group === group) as field (field.key)}
-                <label class={['setting-field', { 'boolean-field': field.type === 'boolean' }]}>
+              <div class="settings-grid">
+                {#each filteredFields.filter((field) => field.group === group) as field (field.key)}
+                {@const disabled = (field.key === 'rcon.port' || field.key === 'rcon.password') && properties['enable-rcon'] !== 'true'}
+                <label class={['setting-field', { 'boolean-field': field.type === 'boolean', disabled }]}>
                   <span class="field-copy">
                     <strong>{field.label}</strong>
                     <code>{field.key}</code>
@@ -217,7 +223,7 @@
                       onclick={() => setValue(field.key, properties[field.key] === 'true' ? 'false' : 'true')}
                     ><span></span><b>{properties[field.key] === 'true' ? 'On' : 'Off'}</b></button>
                   {:else if field.type === 'select'}
-                    <select value={properties[field.key]} onchange={(event) => setValue(field.key, event.currentTarget.value)}>
+                    <select value={properties[field.key]} disabled={disabled} onchange={(event) => setValue(field.key, event.currentTarget.value)}>
                       {#if !(field.options ?? []).some((option) => option.value === properties[field.key])}
                         <option value={properties[field.key]}>Unsupported current value: {properties[field.key]}</option>
                       {/if}
@@ -227,6 +233,9 @@
                     <input
                       type={field.type}
                       value={properties[field.key]}
+                      disabled={disabled}
+                      autocomplete={field.type === 'password' ? 'new-password' : undefined}
+                      spellcheck={field.type === 'password' ? false : undefined}
                       min={field.min}
                       max={field.max}
                       oninput={(event) => setValue(field.key, event.currentTarget.value)}
@@ -244,38 +253,34 @@
       {/if}
     </div>
 
-    <div class="settings-actions">
-      <div>
-        <strong>{dirty ? 'Unsaved changes' : 'Settings are saved'}</strong>
-        <span>{serverStatus === 'offline' ? 'Applied on the next server start' : 'Saving requires a server restart'}</span>
-      </div>
-      <button type="button" class="secondary" disabled={!dirty || saving} onclick={resetChanges}><RotateCcw size={14} /> Reset</button>
-      <button type="button" class="primary" disabled={!dirty || saving} onclick={saveSettings}>
-        {#if saving}<RefreshCw size={14} class="spin" /> Saving{:else}<Save size={14} /> Save {mode === 'raw' ? 'file' : 'settings'}{/if}
-      </button>
-    </div>
   {/if}
 </div>
 
 <style>
   .settings-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #15181b; }
-  .settings-head { padding: 22px 24px; display: flex; align-items: flex-end; justify-content: space-between; gap: 22px; border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.012); }
+  .settings-head { min-height: 76px; padding: 12px 16px 12px 20px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.012); }
   .settings-kicker { display: flex; align-items: center; gap: 7px; color: var(--accent); font: 700 9px ui-monospace, monospace; letter-spacing: 0.08em; }
-  .settings-head h2 { margin: 7px 0 4px; color: var(--paper); font-size: 23px; font-weight: 620; letter-spacing: -0.02em; }
-  .settings-head p { max-width: 620px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
-  .settings-tools { width: min(520px, 52%); display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+  .settings-head h2 { margin: 3px 0; color: var(--paper); font-size: 15px; font-weight: 660; letter-spacing: -0.01em; }
+  .settings-head p { margin: 0; overflow: hidden; color: var(--subtle); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-actions { display: flex; align-items: center; gap: 8px; }
+  .settings-actions button, .settings-state button { height: 36px; padding: 0 13px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line-bright); border-radius: 7px; color: #b7bec6; background: #252a2f; cursor: pointer; font-size: 11px; font-weight: 680; white-space: nowrap; }
+  .settings-actions button.primary { color: #18232d; border-color: transparent; background: var(--accent); }
+  .settings-actions button:disabled { opacity: 0.38; cursor: not-allowed; }
+  .settings-tools { width: 100%; margin-bottom: 14px; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
   .mode-switch { flex: 0 0 auto; height: 38px; padding: 3px; display: flex; border: 1px solid var(--line-bright); border-radius: 8px; background: #15181b; }
   .mode-switch button { min-width: 62px; padding: 0 11px; border: 0; border-radius: 5px; color: #747d86; background: transparent; cursor: pointer; font: 680 10px ui-monospace, monospace; }
   .mode-switch button.active { color: #d9e5ef; background: rgba(91, 128, 160, 0.28); box-shadow: inset 0 0 0 1px rgba(136, 169, 198, 0.16); }
   .mode-switch button:disabled { opacity: 0.42; cursor: not-allowed; }
   .settings-search { width: 240px; height: 38px; padding: 0 11px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--line-bright); border-radius: 7px; color: var(--subtle); background: #1c2024; }
   .settings-search:focus-within { color: var(--accent); border-color: rgba(136, 169, 198, 0.45); }
+  .settings-search.disabled { opacity: 0.42; }
   .settings-search input { min-width: 0; width: 100%; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 11px; }
   .settings-message { margin: 12px 18px 0; padding: 10px 12px; display: flex; align-items: center; gap: 9px; border: 1px solid; border-radius: 7px; font-size: 11px; }
   .settings-message.error { color: #e0aa9b; border-color: rgba(201, 130, 112, 0.3); background: rgba(125, 70, 57, 0.12); }
   .settings-message.success { color: #b3d49a; border-color: rgba(139, 174, 106, 0.28); background: rgba(83, 117, 60, 0.12); }
   .settings-scroll { flex: 1; min-height: 0; padding: 18px 20px 26px; overflow-y: auto; scrollbar-color: #42484f #15181b; }
-  .settings-scroll.raw-mode { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .settings-scroll.raw-mode { display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+  .settings-scroll.raw-mode .settings-tools { flex: 0 0 auto; }
   .raw-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .raw-editor-head > div { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .raw-editor-head strong { color: #d2d7dc; font-size: 11px; }
@@ -292,6 +297,7 @@
   .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .setting-field { min-width: 0; min-height: 118px; padding: 13px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: 8px; background: #1c2024; }
   .setting-field.boolean-field { min-height: 104px; flex-direction: row; align-items: center; }
+  .setting-field.disabled { opacity: 0.52; }
   .field-copy { min-width: 0; display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; align-items: baseline; }
   .field-copy strong { color: #d9dde2; font-size: 11px; font-weight: 640; }
   .field-copy code { overflow: hidden; color: #68727c; font: 9px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
@@ -303,13 +309,6 @@
   .toggle b { font: 700 9px ui-monospace, monospace; text-transform: uppercase; }
   .toggle.on { flex-direction: row-reverse; color: #a9c98b; border-color: rgba(139, 174, 106, 0.3); background: rgba(83, 117, 60, 0.1); }
   .toggle.on span { background: #8bae6a; }
-  .settings-actions { min-height: 68px; padding: 10px 14px 10px 20px; display: flex; align-items: center; gap: 9px; border-top: 1px solid var(--line); background: #191c20; }
-  .settings-actions > div { min-width: 0; margin-right: auto; display: flex; flex-direction: column; gap: 3px; }
-  .settings-actions strong { color: #c7cdd3; font-size: 10px; }
-  .settings-actions span { color: var(--subtle); font-size: 9px; }
-  .settings-actions button, .settings-state button { height: 34px; padding: 0 12px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--line-bright); border-radius: 7px; color: #b7bec6; background: #252a2f; cursor: pointer; font-size: 10px; font-weight: 680; }
-  .settings-actions button.primary { color: #18232d; border-color: transparent; background: var(--accent); }
-  .settings-actions button:disabled { opacity: 0.38; cursor: not-allowed; }
   .settings-state { flex: 1; padding: 30px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); text-align: center; }
   .settings-state.missing :global(svg) { color: #bd8879; }
   .settings-state h3 { margin: 4px 0 0; color: var(--paper); font-size: 18px; font-weight: 600; }
@@ -319,16 +318,15 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   @media (max-width: 680px) {
-    .settings-head { padding: 16px; align-items: stretch; flex-direction: column; gap: 12px; }
-    .settings-head h2 { font-size: 20px; }
-    .settings-tools { width: 100%; align-items: stretch; flex-direction: column; }
+    .settings-head { min-height: 72px; padding: 10px 12px; gap: 9px; }
+    .settings-kicker { font-size: 7px; }
+    .settings-head h2 { font-size: 13px; }
+    .settings-actions { gap: 6px; }
+    .settings-actions button { height: 34px; padding: 0 9px; font-size: 10px; }
+    .settings-tools { align-items: stretch; flex-direction: column; }
     .mode-switch button { flex: 1; }
     .settings-search { width: 100%; }
     .settings-scroll { padding: 14px 12px 20px; }
-    .settings-scroll.raw-mode { padding: 11px; }
     .settings-grid { grid-template-columns: 1fr; }
-    .settings-actions { min-height: 72px; padding: 9px 10px; }
-    .settings-actions > div { display: none; }
-    .settings-actions button { flex: 1; }
   }
 </style>
