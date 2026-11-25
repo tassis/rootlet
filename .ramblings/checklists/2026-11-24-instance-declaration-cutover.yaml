@@ -1,10 +1,10 @@
 version: 1
 plan: .ramblings/plans/2026-11-24-instance-declaration-cutover.md
 status: in_progress
-active_task: fabric-06
+active_task: managed-platform-ui-07a
 updated_at: "2026-11-25"
 execution_authorization: owner_authorized_implementation_no_publication
-next_action: "Implement the Fabric provider adapter with deterministic installer identity and validated generated launch output."
+next_action: "Enable exact-version managed Fabric and NeoForge declarations in the wizard, keeping managed Forge unavailable, then verify preparation review flows."
 parent_mission: Rootlet Product Foundation
 parent_phase: "Phase 2 — Instance Declaration Cutover"
 blockers: []
@@ -16,6 +16,7 @@ required_closure_evidence:
   - real_installer_output_fixtures_with_provenance
   - race_tests_include_instanceconfig_managed_minecraft_and_app
   - windows_ci_executes_backend_tests
+  - windows_ci_executes_managed_adapter_installer_and_argfile_tests
   - svelte_documentation_and_autofixer_complete
   - browser_matrix_recorded_with_clean_console
   - live_provider_smoke_result_or_network_unavailable_disposition
@@ -275,23 +276,43 @@ tasks:
       - "Final go test ./..., focused race tests, Windows GOOS cross-test, npm check/build, make test, Svelte autofixer, and git diff --check passed on 2026-11-24."
     remaining: []
   - id: fabric-06
-    title: Implement the Fabric adapter
-    status: pending
+    title: Extract the managed adapter lifecycle and implement Fabric
+    status: completed
     depends_on: [existing-jar-fields-05g]
-    evidence: []
-    remaining:
-      - "Lock deterministic installer identity and discover validated Fabric launch output."
+    evidence:
+      - "Added one explicit managed adapter lifecycle with resolve/acquire -> Java preparation -> adapter prepare -> revision-guarded completion; Vanilla now uses the shared dispatch without artifact, cache, Java, readiness, or launch behavior drift."
+      - "Provider-backed Fabric resolves exact Minecraft/Loader compatibility, deterministically selects the highest stable official installer, requires its SHA-256 sidecar, and locks installer plus Java/Mojang requirements in one canonical artifact-ID snapshot. Locked and completed retries perform no mutable metadata resolution."
+      - "Bundled Fabric uses the adopted installer path/SHA-256 and explicit declared Java major without provider catalogs. Both sources execute only private staged bytes with a 30-minute bound and Unix process-group/Windows Job Object cancellation. A focused test proves cancellation kills the installer descendant and leaves setup incomplete/retryable."
+      - "Fabric discovery requires exactly one top-level structural launcher, exact main class, relative-local URI-only manifest classpath, exact loader/intermediary versions, root-confined descriptor-backed regular files, Mojang server integrity when provider-backed, changed output for incomplete attempts, and no server-runtime sentinel changes. Tests reject no-op, missing/name-only/nested/ambiguous, URI/escape, final/intermediate symlink, version, and server-start side-effect cases."
+      - "Final Start stages launcher, server.jar, and every manifest classpath file as one preserved private tree, re-inspects the staged closure, requires an equal fingerprint, and binds fabric.gameJarPath to the staged server while retaining the Instance root cwd. Replacement tests prove later source changes cannot alter staged launcher/server/dependencies."
+      - "Real official evidence used Fabric installer 1.1.2, Minecraft 1.21.1, Loader 0.16.9, and Temurin 21.0.13.1+2. Installer/server/launcher/loader/intermediary identities, invocation, sanitized tree, and reproduction instructions are checked in under internal/minecraft/managed/testdata/fabric/. Opt-in real fixture inspection and actual Rootlet staged launch both passed; the launch reached the expected EULA stop."
+      - "Focused adapter/manager/security suites, go test ./..., go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig, Windows GOOS cross-compile tests, make test, provenance JSON parsing, and git diff --check passed on 2026-11-25."
+      - "Oracle Phase 1 session ses_deec9b7fbffe5PRSpd9HEmkecH and Phase 2 session ses_deeb8eeb0ffe313PVumQf75h1l passed after remediation. Final completion session ses_deeac02c9ffen2jmbCvPvW4JbB reported no remaining blocking/high/medium findings and approved Task 6 completion."
+    remaining: []
   - id: neoforge-07
     title: Implement the NeoForge adapter
+    status: completed
+    depends_on: [fabric-06]
+    evidence:
+      - "Provider and bundled NeoForge use the shared managed lifecycle with exact current or historical Maven coordinates, required SHA-256 sidecars, immutable artifact snapshots, exact Java requirements, verified private installer staging, and no-metadata locked/completed retries."
+      - "After direct `java -jar <staged-installer> --installServer`, the adapter derives current `net.neoforged:neoforge` or historical `net.neoforged:forge` Unix/Windows argument-file paths from the locked coordinate and requires contained regular non-symlink files."
+      - "Managed launch ignores generated run.sh, run.bat, and user_jvm_args.txt, does not parse loader argument-file contents or transitive libraries, and uses Rootlet JVM/heap arguments plus the current-host opaque argument file through generic private target staging. Explicit script launch remains the separate operator-controlled path."
+      - "Focused current/historical coordinate, preparation, missing/symlink output, manager idempotence, host selection, cancellation/descendant, and generic argfile staging tests passed."
+      - "go test ./..., go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig, Windows GOOS cross-test, make test, provenance JSON parsing, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_dee53f34dffe9carVzQqkeycz4 found no blocking/high/medium issue and assessed neoforge-07 implementation-completion-safe; both low cleanup observations were corrected."
+    remaining: []
+  - id: managed-platform-ui-07a
+    title: Validate managed Fabric and NeoForge through the UI
     status: pending
-    depends_on: [vanilla-smoke-05d]
+    depends_on: [neoforge-07]
     evidence: []
     remaining:
-      - "Verify exact installer and discover validated NeoForge argfile output."
+      - "Enable exact-version managed Fabric and NeoForge wizard declarations while keeping managed Forge unavailable."
+      - "Verify backend-owned preparation review/progress through component and desktop/mobile browser flows before implementing Forge."
   - id: forge-08
     title: Implement the Forge adapter
     status: pending
-    depends_on: [vanilla-smoke-05d]
+    depends_on: [managed-platform-ui-07a]
     evidence: []
     remaining:
       - "Verify exact installer and discover validated Forge argfile output."

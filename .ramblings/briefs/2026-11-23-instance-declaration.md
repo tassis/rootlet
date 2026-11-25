@@ -105,6 +105,10 @@ mode = "managed" # managed | hook | external
 - `[process.java]` still carries portable Java, heap, and application argv, but omits `mode`, `jar`, `unix_args_file`, and `windows_args_file`.
 - Adoption records the managed inputs but does not execute an installer or require a launch target to exist.
 - Successful managed preparation derives and atomically saves the concrete local launch contract; that target is never exported to TOML.
+- A managed installer adapter derives its generated launch target from the adapter's exact locked identity. It does not inspect generated shell or batch launchers to rediscover information already fixed by that identity.
+- Managed Forge-family adapters treat their coordinate-specific `unix_args.txt` and `win_args.txt` as opaque installer-owned launch targets. Rootlet checks only that each expected contained path is a regular non-symlink file, records the paths, and selects the current-host target at launch.
+- Generated `run.sh`, `run.bat`, and `user_jvm_args.txt` files are not managed-launch inputs. Rootlet's Java heap and JVM argv remain authoritative for managed launch.
+- Operators who want a pack-provided launcher, including its `user_jvm_args.txt` behavior or other wrapper logic, choose the explicit script process family; managed adapters never silently switch to or parse that script.
 
 Illustrative content:
 
@@ -200,6 +204,7 @@ Family `args` and Java `jvm_args` are optional on input and default to empty arr
 - Hook and external setup require explicit `jar` or `argfile` mode and the corresponding target fields.
 - `jar` mode requires exactly one `jar` path and forbids argument-file paths.
 - `argfile` mode requires at least one of `unix_args_file` and `windows_args_file`, forbids `jar`, and selects only the current host target.
+- Argument-file contents are owned by the producer that created them. Rootlet contains and stages the selected target but does not reinterpret loader classpaths, module paths, main classes, or transitive library trees.
 - A missing current-host argument file is a typed unsupported-capability launch failure, not a fallback to the other platform target.
 
 #### Script

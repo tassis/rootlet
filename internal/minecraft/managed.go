@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
+	"io"
+	"path/filepath"
+	"strings"
+	"time"
 
 	rootletinstance "github.com/tassis/rootlet/internal/instance"
 	"github.com/tassis/rootlet/internal/instanceconfig"
@@ -14,10 +17,17 @@ import (
 
 var errJavaInstallerUnavailable = errors.New("managed Java installer is unavailable")
 
+const managedInstallerTimeout = 30 * time.Minute
+
 func (m *Manager) prepareManaged(ctx context.Context, document instanceconfig.Document, state instanceconfig.State) (instanceconfig.Document, instanceconfig.State, error) {
-	if document.Definition.Minecraft == nil || document.Definition.Minecraft.Platform != "vanilla" {
+	if document.Definition.Minecraft == nil {
 		m.updatePreparationStep("platform-support", preparationFailed, "Managed platform preparation is unavailable", 0, 0, "")
-		return document, state, &UnsupportedCapabilityError{Capability: "managed preparation", Detail: "only Vanilla is available in the current deployment slice"}
+		return document, state, &UnsupportedCapabilityError{Capability: "managed preparation", Detail: "Minecraft metadata is required"}
+	}
+	adapter, supported := managedprovider.AdapterFor(document.Definition.Minecraft.Platform)
+	if !supported {
+		m.updatePreparationStep("platform-support", preparationFailed, "Managed platform preparation is unavailable", 0, 0, "")
+		return document, state, &UnsupportedCapabilityError{Capability: "managed preparation", Detail: fmt.Sprintf("platform %q is unavailable in the current deployment slice", document.Definition.Minecraft.Platform)}
 	}
 	m.managedAcquirerMu.RLock()
 	acquirer := m.managedAcquirer
@@ -31,28 +41,108 @@ func (m *Manager) prepareManaged(ctx context.Context, document instanceconfig.Do
 		locked = &artifact
 	}
 	ctx = managedprovider.WithProgress(ctx, m.recordManagedProgress)
-	prepared, err := managedprovider.PrepareVanilla(ctx, acquirer, state, locked, document.Definition.Minecraft.Version)
-	if err != nil {
-		return document, state, fmt.Errorf("prepare Vanilla server: %w", err)
+	platformVersion := ""
+	if document.Definition.Minecraft.PlatformVersion != nil {
+		platformVersion = *document.Definition.Minecraft.PlatformVersion
 	}
-	m.updatePreparationStep("generate-launch", preparationCompleted, "Generated Rootlet-owned launch target", 0, 0, "")
-	if err := m.ensureManagedJavaRuntime(ctx, document.Definition.Process.Java, document.Local.Java, prepared.JavaMajor); err != nil {
+	request := managedprovider.ResolveRequest{
+		Expected:         state,
+		Locked:           locked,
+		MinecraftVersion: document.Definition.Minecraft.Version,
+		PlatformVersion:  platformVersion,
+		InstallerInput:   document.Local.Setup.Managed.InstallerInput,
+		Completed:        document.Local.Setup.Managed.Completed,
+	}
+	if document.Definition.Process.Java != nil {
+		request.JavaMinimum = document.Definition.Process.Java.MinimumVersion
+	}
+	resolved, err := adapter.Resolve(ctx, acquirer, request)
+	if err != nil {
+		return document, state, fmt.Errorf("resolve %s managed input: %w", document.Definition.Minecraft.Platform, err)
+	}
+	if err := m.ensureManagedJavaRuntime(ctx, document.Definition.Process.Java, document.Local.Java, resolved.JavaMajor); err != nil {
 		return document, state, fmt.Errorf("prepare Java runtime: %w", err)
 	}
-	if document.Local.Setup.Managed != nil && document.Local.Setup.Managed.Completed {
-		if document.Local.Setup.Managed.GeneratedLaunch == nil || !reflect.DeepEqual(*document.Local.Setup.Managed.GeneratedLaunch, prepared.Launch) {
-			return document, state, errors.New("completed Vanilla generated launch differs from the locked verified artifact")
+	prepareRequest := managedprovider.PrepareRequest{Root: m.root, Timeout: managedInstallerTimeout}
+	var stagedInstaller stagedSetupInput
+	if resolved.Installer != nil {
+		java, err := m.resolvePreparedManagedJava(ctx, document.Definition.Process.Java, document.Local.Java, resolved.JavaMajor)
+		if err != nil {
+			return document, state, fmt.Errorf("resolve installer Java runtime: %w", err)
 		}
-		m.updatePreparationStep("commit", preparationSkipped, "Preparation was already committed", 0, 0, "")
-		return document, state, nil
+		if resolved.Installer.Source == "bundled" {
+			m.updatePreparationStep("artifact-cache", preparationSkipped, "Bundled installer does not use the provider cache", 0, 0, "")
+			m.updatePreparationStep("artifact-download", preparationSkipped, "Bundled installer does not require a provider download", 0, 0, "")
+			m.updatePreparationStep("artifact-verify", preparationRunning, "Verifying bundled installer", 0, 0, "")
+		}
+		stagedInstaller, err = m.stageManagedInstaller(ctx, *resolved.Installer)
+		if err != nil {
+			return document, state, fmt.Errorf("stage managed installer: %w", err)
+		}
+		if resolved.Installer.Source == "bundled" {
+			m.updatePreparationStep("artifact-verify", preparationCompleted, "Verified bundled installer", 0, 0, "")
+		}
+		defer stagedInstaller.Close()
+		prepareRequest.JavaExecutable = java.Executable
+		prepareRequest.InstallerPath = stagedInstaller.Path
+		prepareRequest.Run = func(runCtx context.Context, command string, arguments []string, directory string) error {
+			timeoutCtx, cancel := context.WithTimeout(runCtx, managedInstallerTimeout)
+			defer cancel()
+			return runPreparationCommand(timeoutCtx, command, arguments, directory, io.Discard)
+		}
 	}
-	m.updatePreparationStep("commit", preparationRunning, "Committing preparation", 0, 0, "")
-	completed, next, err := m.instanceIO.CommitManagedCompletion(prepared.Acquisition.State, prepared.Launch)
+	launch, err := adapter.Prepare(ctx, resolved, prepareRequest)
 	if err != nil {
-		return document, state, fmt.Errorf("commit Vanilla completion: %w", err)
+		return document, state, fmt.Errorf("prepare %s launch: %w", document.Definition.Minecraft.Platform, err)
+	}
+	m.updatePreparationStep("launch-discovery", preparationCompleted, "Generated Rootlet-owned launch target", 0, 0, "")
+	alreadyCompleted := document.Local.Setup.Managed != nil && document.Local.Setup.Managed.Completed
+	commitAction := "Committing preparation"
+	if alreadyCompleted {
+		commitAction = "Validating committed preparation"
+	}
+	m.updatePreparationStep("commit", preparationRunning, commitAction, 0, 0, "")
+	completed, next, err := m.instanceIO.CommitManagedCompletion(resolved.State, launch)
+	if err != nil {
+		return document, state, fmt.Errorf("commit %s completion: %w", document.Definition.Minecraft.Platform, err)
+	}
+	if alreadyCompleted {
+		m.updatePreparationStep("commit", preparationSkipped, "Preparation was already committed", 0, 0, "")
+		return completed, next, nil
 	}
 	m.updatePreparationStep("commit", preparationCompleted, "Preparation committed", 0, 0, "")
 	return completed, next, nil
+}
+
+func (m *Manager) resolvePreparedManagedJava(ctx context.Context, process *rootletinstance.JavaProcess, local *rootletinstance.JavaLocalState, providerMajor *int) (runtimejava.Descriptor, error) {
+	if process == nil || local == nil {
+		return runtimejava.Descriptor{}, errors.New("managed installer requires Java process configuration")
+	}
+	effective := *process
+	effective.MinimumVersion = effectiveJavaMajor(effective.MinimumVersion, providerMajor)
+	selected, _, err := resolveDefinitionJavaRuntime(ctx, effective, *local, m.localJavaRuntimeInventory())
+	if err == nil && effective.MinimumVersion != nil && selected.Major < *effective.MinimumVersion {
+		return runtimejava.Descriptor{}, fmt.Errorf("Java runtime %q provides Java %d but managed installer requires Java %d or newer", selected.ID, selected.Major, *effective.MinimumVersion)
+	}
+	return selected, err
+}
+
+func (m *Manager) stageManagedInstaller(ctx context.Context, installer managedprovider.ResolvedInstaller) (stagedSetupInput, error) {
+	switch installer.Source {
+	case "bundled":
+		if installer.Integrity.Algorithm != managedprovider.IntegritySHA256 {
+			return stagedSetupInput{}, errors.New("bundled installer requires SHA-256 integrity")
+		}
+		return stageVerifiedSetupInput(ctx, m.root, installer.Path, installer.Integrity.Value)
+	case "provider":
+		relative, err := filepath.Rel(m.root, installer.Path)
+		if err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return stagedSetupInput{}, errors.New("provider installer cache path escapes the Instance root")
+		}
+		return stageInstanceFile(ctx, m.root, filepath.ToSlash(relative), &installer.Integrity, "installer-")
+	default:
+		return stagedSetupInput{}, fmt.Errorf("unsupported managed installer source %q", installer.Source)
+	}
 }
 
 func (m *Manager) ensureManagedJavaRuntime(ctx context.Context, process *rootletinstance.JavaProcess, local *rootletinstance.JavaLocalState, providerMajor *int) error {
@@ -91,7 +181,7 @@ func (m *Manager) ensureManagedJavaRuntime(ctx context.Context, process *rootlet
 	if _, err := installer.Install(ctx, *required); err != nil {
 		return fmt.Errorf("install required Java %d: %w", *required, err)
 	}
-	m.completeJavaInstallationSteps(*required)
+	m.completeJavaInstallAcquisitionSteps(*required)
 	m.updatePreparationStep("java-validate", preparationRunning, fmt.Sprintf("Confirming installed Java %d", *required), 0, 0, "")
 	inventory, err = provider.LocalInventory(ctx)
 	if err != nil {
@@ -101,6 +191,7 @@ func (m *Manager) ensureManagedJavaRuntime(ctx context.Context, process *rootlet
 		return &runtimejava.ValidationError{Message: fmt.Sprintf("installed Java %d did not appear as a valid local runtime", *required)}
 	}
 	m.updatePreparationStep("java-validate", preparationCompleted, fmt.Sprintf("Validated installed Java %d", *required), 0, 0, "")
+	m.updatePreparationStep("java-activate", preparationCompleted, fmt.Sprintf("Activated Java %d", *required), 0, 0, "")
 	return nil
 }
 
@@ -115,8 +206,8 @@ func (m *Manager) skipJavaInstallation(reason string) {
 	}
 }
 
-func (m *Manager) completeJavaInstallationSteps(major int) {
-	for _, id := range []string{"java-catalog", "java-download", "java-extract", "java-validate", "java-activate"} {
+func (m *Manager) completeJavaInstallAcquisitionSteps(major int) {
+	for _, id := range []string{"java-catalog", "java-download", "java-extract"} {
 		m.updatePreparationStep(id, preparationCompleted, fmt.Sprintf("Prepared Java %d", major), 0, 0, "")
 	}
 }

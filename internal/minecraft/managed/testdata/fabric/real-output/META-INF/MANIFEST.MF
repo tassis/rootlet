@@ -1,0 +1,10 @@
+Manifest-Version: 1.0
+Main-Class: net.fabricmc.loader.impl.launch.server.FabricServerLauncher
+Class-Path: libraries/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar libraries/org/
+ ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar libraries/org/ow2/asm
+ /asm-commons/9.7.1/asm-commons-9.7.1.jar libraries/org/ow2/asm/asm-tree
+ /9.7.1/asm-tree-9.7.1.jar libraries/org/ow2/asm/asm-util/9.7.1/asm-util
+ -9.7.1.jar libraries/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/spong
+ e-mixin-0.15.4+mixin.0.8.7.jar libraries/net/fabricmc/intermediary/1.21
+ .1/intermediary-1.21.1.jar libraries/net/fabricmc/fabric-loader/0.16.9/
+ fabric-loader-0.16.9.jar

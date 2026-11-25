@@ -1,0 +1,33 @@
+{
+  "capturedAt": "2026-11-25",
+  "host": "linux-amd64",
+  "java": "Eclipse Temurin 21.0.13.1+2 JRE",
+  "runs": [
+    {
+      "minecraftVersion": "1.21.1",
+      "neoForgeVersion": "21.1.200",
+      "coordinate": "net.neoforged:neoforge:21.1.200",
+      "metadataURL": "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+      "installerURL": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.200/neoforge-21.1.200-installer.jar",
+      "installerSHA256URL": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.200/neoforge-21.1.200-installer.jar.sha256",
+      "installerSHA256": "3c4c909f6f6340ad77939d75e85d0e46323ea4bf1a8acdd7c85bfc0862c3492a",
+      "invocation": ["java", "-jar", "neoforge-21.1.200-installer.jar", "--installServer"],
+      "result": "The server installed successfully",
+      "unixArgsFile": "libraries/net/neoforged/neoforge/21.1.200/unix_args.txt",
+      "windowsArgsFile": "libraries/net/neoforged/neoforge/21.1.200/win_args.txt"
+    },
+    {
+      "minecraftVersion": "1.20.1",
+      "neoForgeVersion": "1.20.1-47.1.106",
+      "coordinate": "net.neoforged:forge:1.20.1-47.1.106",
+      "metadataURL": "https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml",
+      "installerURL": "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar",
+      "installerSHA256URL": "https://maven.neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar.sha256",
+      "installerSHA256": "c1ea1c3be532c4444004efd7f9cc71e1590d010ff44845b93effba61e3bd1526",
+      "invocation": ["java", "-jar", "forge-1.20.1-47.1.106-installer.jar", "--installServer"],
+      "result": "The server installed successfully",
+      "unixArgsFile": "libraries/net/neoforged/forge/1.20.1-47.1.106/unix_args.txt",
+      "windowsArgsFile": "libraries/net/neoforged/forge/1.20.1-47.1.106/win_args.txt"
+    }
+  ]
+}

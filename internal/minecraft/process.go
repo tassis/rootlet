@@ -62,7 +62,7 @@ func resolveJavaDefinition(
 		return resolvedInstanceLaunch{}, &SetupIncompleteError{Mode: rootletinstance.SetupManaged}
 	}
 	effectiveJava := *process.Java
-	providerMajor, err := lockedVanillaJavaMajor(definition, local)
+	providerMajor, err := lockedManagedJavaMajor(definition, local)
 	if err != nil {
 		return resolvedInstanceLaunch{}, err
 	}
@@ -72,7 +72,7 @@ func resolveJavaDefinition(
 		return resolvedInstanceLaunch{}, err
 	}
 	if providerMajor != nil && selected.Major < *providerMajor {
-		return resolvedInstanceLaunch{}, fmt.Errorf("Java runtime %q provides Java %d but locked Vanilla metadata requires Java %d or newer", selected.ID, selected.Major, *providerMajor)
+		return resolvedInstanceLaunch{}, fmt.Errorf("Java runtime %q provides Java %d but locked managed metadata requires Java %d or newer", selected.ID, selected.Major, *providerMajor)
 	}
 	java := &effectiveJava
 	mode, jar, unixArgsFile, windowsArgsFile := java.Mode, java.Jar, java.UnixArgsFile, java.WindowsArgsFile
@@ -149,13 +149,24 @@ func hasExactJavaRuntime(inventory runtimejava.Inventory, major int) bool {
 	return false
 }
 
-func lockedVanillaJavaMajor(definition rootletinstance.Definition, local rootletinstance.LocalState) (*int, error) {
-	if definition.Setup.Mode != rootletinstance.SetupManaged || definition.Minecraft == nil || definition.Minecraft.Platform != "vanilla" || local.Setup.Managed == nil || local.Setup.Managed.InstallerInput.ProviderArtifact == nil {
+func lockedManagedJavaMajor(definition rootletinstance.Definition, local rootletinstance.LocalState) (*int, error) {
+	if definition.Setup.Mode != rootletinstance.SetupManaged || definition.Minecraft == nil || local.Setup.Managed == nil || local.Setup.Managed.InstallerInput.ProviderArtifact == nil {
 		return nil, nil
 	}
-	_, providerMajor, err := managedprovider.VanillaLockedRequirements(*local.Setup.Managed.InstallerInput.ProviderArtifact, definition.Minecraft.Version)
+	adapter, supported := managedprovider.AdapterFor(definition.Minecraft.Platform)
+	if !supported {
+		return nil, nil
+	}
+	platformVersion := ""
+	if definition.Minecraft.PlatformVersion != nil {
+		platformVersion = *definition.Minecraft.PlatformVersion
+	}
+	providerMajor, err := adapter.LockedJavaMajor(*local.Setup.Managed.InstallerInput.ProviderArtifact, managedprovider.ResolveRequest{
+		MinecraftVersion: definition.Minecraft.Version,
+		PlatformVersion:  platformVersion,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("read locked Vanilla Java requirement: %w", err)
+		return nil, fmt.Errorf("read locked %s Java requirement: %w", definition.Minecraft.Platform, err)
 	}
 	return providerMajor, nil
 }

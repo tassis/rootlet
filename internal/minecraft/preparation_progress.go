@@ -78,27 +78,52 @@ func (m *Manager) buildManagedPreparationPlan(ctx context.Context, document inst
 	if document.Definition.Minecraft != nil && document.Definition.Minecraft.Platform != "" {
 		platform = document.Definition.Minecraft.Platform
 	}
-	if platform != "vanilla" {
+	if _, supported := managedprovider.AdapterFor(platform); !supported {
 		return []PreparationPlanStep{{
 			ID: "platform-support", Label: "Managed platform unavailable", Detail: fmt.Sprintf("%s preparation is not available in this Rootlet build.", platform), Decision: "blocked",
 		}}
 	}
-	locked := document.Local.Setup.Managed != nil && document.Local.Setup.Managed.InstallerInput.ProviderArtifact != nil
+	managed := document.Local.Setup.Managed
+	bundled := managed != nil && managed.InstallerInput.Source == "bundled"
+	locked := managed != nil && managed.InstallerInput.ProviderArtifact != nil
+	completed := managed != nil && managed.Completed
 	providerDecision, providerDetail := "run", "Resolve and integrity-check the declared provider metadata."
 	if locked {
 		providerDecision, providerDetail = "skip", "Reuse the immutable provider artifact identity already locked by Rootlet."
+	} else if bundled {
+		providerDecision, providerDetail = "skip", "Use the immutable bundled installer adopted with the declaration."
+	}
+	cacheDecision, cacheDetail := "run", "Hash the cached provider artifact when present."
+	downloadDecision, downloadDetail := "conditional", "Run only when no valid cached artifact exists."
+	verifyDecision, verifyDetail := "run", "Require the provider-published digest before launch generation."
+	if bundled {
+		cacheDecision, cacheDetail = "skip", "Bundled installer bytes are read from the adopted Instance path."
+		downloadDecision, downloadDetail = "skip", "Bundled installer bytes do not require a provider download."
+		verifyDetail = "Require the adopted bundled SHA-256 before installer execution."
+	}
+	if completed && platform != "vanilla" {
+		cacheDecision, cacheDetail = "skip", "Preparation is committed; validate generated launch output without reacquiring installer bytes."
+		downloadDecision, downloadDetail = "skip", "Preparation is committed; no installer download will run."
+		verifyDecision = "skip"
+		verifyDetail = "Preparation is committed; installer verification is not repeated."
 	}
 	steps := []PreparationPlanStep{
 		{ID: "provider-metadata", Label: "Resolve provider metadata", Detail: providerDetail, Decision: providerDecision},
-		{ID: "server-cache", Label: "Check verified server cache", Detail: "Hash the cached server package when present.", Decision: "run"},
-		{ID: "server-download", Label: "Download server package", Detail: "Run only when no valid cached package exists.", Decision: "conditional"},
-		{ID: "server-verify", Label: "Verify server package", Detail: "Require the provider-published digest before launch generation.", Decision: "run"},
+		{ID: "artifact-cache", Label: "Check verified artifact cache", Detail: cacheDetail, Decision: cacheDecision},
+		{ID: "artifact-download", Label: "Download provider artifact", Detail: downloadDetail, Decision: downloadDecision},
+		{ID: "artifact-verify", Label: "Verify installer artifact", Detail: verifyDetail, Decision: verifyDecision},
+	}
+	installerDecision, installerDetail := "run", fmt.Sprintf("Run the verified %s installer without starting the server.", platform)
+	if platform == "vanilla" {
+		installerDecision, installerDetail = "skip", "Not required for Vanilla; no installer will run."
+	} else if completed {
+		installerDecision, installerDetail = "skip", "Preparation is committed; validate generated launch output without rerunning the installer."
 	}
 	steps = append(steps, PreparationPlanStep{
-		ID: "modloader-installer", Label: "Modloader installer", Detail: "Not required for Vanilla; no modloader installer will run.", Decision: "skip",
+		ID: "installer-execute", Label: "Run verified installer", Detail: installerDetail, Decision: installerDecision,
 	})
 	steps = append(steps, PreparationPlanStep{
-		ID: "generate-launch", Label: "Generate launch target", Detail: "Create the Rootlet-owned launch description without starting the server.", Decision: "run",
+		ID: "launch-discovery", Label: "Discover launch target", Detail: "Create the Rootlet-owned launch description without starting the server.", Decision: "run",
 	})
 	steps = append(steps, m.buildJavaPreparationPlan(ctx, document)...)
 	return append(steps, PreparationPlanStep{
@@ -115,7 +140,7 @@ func (m *Manager) buildJavaPreparationPlan(ctx context.Context, document instanc
 		detail := fmt.Sprintf("Keep the explicit runtime selection %q; Rootlet will not install or replace it.", local.Runtime)
 		return append([]PreparationPlanStep{{ID: "java-inspect", Label: "Preserve selected Java runtime", Detail: detail, Decision: "skip"}}, javaInstallationSteps("skip", detail)...)
 	}
-	providerMajor, _ := lockedVanillaJavaMajor(document.Definition, document.Local)
+	providerMajor, _ := lockedManagedJavaMajor(document.Definition, document.Local)
 	required := effectiveJavaMajor(process.MinimumVersion, providerMajor)
 	providerLocked := document.Local.Setup.Managed != nil && document.Local.Setup.Managed.InstallerInput.ProviderArtifact != nil
 	if required == nil {

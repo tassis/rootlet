@@ -453,7 +453,7 @@ func publicPreparationError(err error) string {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "Preparation was cancelled or timed out. Retry preparation."
 	case errors.As(err, &integrityError):
-		return "The downloaded server artifact failed integrity verification. Retry preparation."
+		return "The managed provider artifact failed integrity verification. Retry preparation."
 	case errors.As(err, &policyError):
 		return "The provider response was rejected by Rootlet's security policy."
 	case errors.Is(err, errJavaInstallerUnavailable):
@@ -469,7 +469,7 @@ func publicPreparationError(err error) string {
 	case errors.Is(err, instanceconfig.ErrConflict):
 		return "Instance configuration changed during preparation. Review it and retry preparation."
 	default:
-		return "Vanilla server preparation failed. Check the Rootlet logs and retry preparation."
+		return "Managed server preparation failed. Check the Rootlet logs and retry preparation."
 	}
 }
 

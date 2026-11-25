@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "fabricloader",
+  "name": "Fabric Loader",
+  "version": "0.16.9",
+  "environment": "*"
+}

@@ -143,7 +143,7 @@ func (h *HTTP) FetchArtifact(ctx context.Context, artifact Artifact, destination
 	if total < 0 {
 		total = 0
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerDownload, State: ProgressRunning, Action: "Downloading server package", Total: total})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactDownload, State: ProgressRunning, Action: "Downloading provider artifact", Total: total})
 	progress := &managedProgressWriter{ctx: ctx, writer: io.MultiWriter(destination, hasher), total: total}
 	written, copyErr := io.Copy(progress, limited)
 	if copyErr != nil {
@@ -162,7 +162,7 @@ func (h *HTTP) FetchArtifact(ctx context.Context, artifact Artifact, destination
 	if actual != artifact.Integrity.Value {
 		return &IntegrityError{Expected: artifact.Integrity.Value, Actual: actual}
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerDownload, State: ProgressCompleted, Action: "Server package downloaded", Completed: written, Total: total})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactDownload, State: ProgressCompleted, Action: "Provider artifact downloaded", Completed: written, Total: total})
 	return nil
 }
 
@@ -177,7 +177,7 @@ func (w *managedProgressWriter) Write(data []byte) (int, error) {
 	written, err := w.writer.Write(data)
 	w.completed += int64(written)
 	reportProgress(w.ctx, ProgressUpdate{
-		Stage: ProgressServerDownload, State: ProgressRunning, Action: "Downloading server package", Completed: w.completed, Total: w.total,
+		Stage: ProgressArtifactDownload, State: ProgressRunning, Action: "Downloading provider artifact", Completed: w.completed, Total: w.total,
 	})
 	return written, err
 }

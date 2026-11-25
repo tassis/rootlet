@@ -9,9 +9,11 @@ type ProgressStage string
 
 const (
 	ProgressProviderMetadata ProgressStage = "provider-metadata"
-	ProgressServerCache      ProgressStage = "server-cache"
-	ProgressServerDownload   ProgressStage = "server-download"
-	ProgressServerVerify     ProgressStage = "server-verify"
+	ProgressArtifactCache    ProgressStage = "artifact-cache"
+	ProgressArtifactDownload ProgressStage = "artifact-download"
+	ProgressArtifactVerify   ProgressStage = "artifact-verify"
+	ProgressInstallerExecute ProgressStage = "installer-execute"
+	ProgressLaunchDiscovery  ProgressStage = "launch-discovery"
 )
 
 type ProgressState string

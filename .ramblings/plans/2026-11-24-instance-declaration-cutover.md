@@ -200,7 +200,7 @@ The Instance root is operator-controlled, not a hostile multi-tenant sandbox. On
 
 ## Vertical-slice execution override: deploy and start Vanilla before other adapters
 
-The operator-approved execution order is now: Vanilla adapter → Vanilla managed runtime/start → deployment/start API → deployment/start UI → truthful preparation planning/progress → real Vanilla smoke → Fabric/NeoForge/Forge. The later full API/frontend tasks remain responsible for final cross-platform contract closure.
+The operator-approved execution order is now: Vanilla adapter → Vanilla managed runtime/start → deployment/start API → deployment/start UI → truthful preparation planning/progress → real Vanilla smoke → Fabric → NeoForge → bounded managed-platform UI validation → Forge. The later full API/frontend tasks remain responsible for final cross-platform contract closure.
 
 ### Task 5A: Integrate Vanilla managed preparation and launch
 
@@ -310,60 +310,147 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Preserve complete version metadata when editing existing declarations that already have it, but new existing-JAR declarations must not invent hidden version values.
 - Verify parser/export/local-state compatibility, managed validation invariants, frontend tests/check/build, Svelte autofixer, `make test`, and desktop/mobile browser alignment.
 
-## Task 6: Implement the Fabric adapter
+## Task 6: Extract the managed adapter lifecycle and implement Fabric
 
-**Why:** Fabric needs deterministic loader and installer resolution without leaking installer-version churn into portable TOML.
+**Why:** Fabric needs deterministic loader/installer resolution, but the committed preparation path still combines Vanilla metadata acquisition, Java selection, launch generation, and completion in one function. A modloader installer must lock verified input and determine its Java requirement before Rootlet can safely execute it.
 
-**Risk:** High; the metadata API and generated server output have different integrity properties.
+**Risk:** High; this is the first provider that executes downloaded setup code, and a retry must not change installer identity, trust stale output, start the server, or bypass process-tree cancellation.
 
 **Files:**
+- Modify: `internal/minecraft/managed.go`
+- Modify: `internal/minecraft/preparation_progress.go`
+- Modify: `internal/minecraft/process.go`
+- Modify: `internal/minecraft/finaltarget.go`
+- Modify: `internal/minecraft/managed/contract.go`
+- Modify: `internal/minecraft/managed/progress.go`
+- Modify: `internal/minecraft/managed/cache.go`
+- Modify: `internal/minecraft/managed/cache_test.go`
+- Modify: `internal/minecraft/managed/http.go`
+- Modify: `internal/minecraft/managed/http_test.go`
+- Modify: `internal/minecraft/managed/mojang.go`
+- Create: `internal/minecraft/managed/adapter.go`
 - Create: `internal/minecraft/managed/fabric.go`
 - Create: `internal/minecraft/managed/fabric_test.go`
-- Create fixtures under: `internal/minecraft/managed/testdata/fabric/`
+- Create fixtures and provenance under: `internal/minecraft/managed/testdata/fabric/`
+- Modify: `internal/minecraft/managed_test.go`
+- Modify: `internal/minecraft/process_test.go`
+- Verify: `internal/minecraft/verifiedexec.go`
+- Verify: `internal/minecraft/verifiedexec_unix.go`
+- Verify: `internal/minecraft/verifiedexec_windows.go`
+
+**Suggested External Review:** Review the two-phase adapter boundary, staged installer execution, output discovery, and locked-retry behavior before Task 6 is marked complete.
+
+**Authoritative Provider Inputs:**
+- Compatibility: `https://meta.fabricmc.net/v2/versions/loader/{minecraftVersion}` and the exact loader variant.
+- Installer catalog: `https://meta.fabricmc.net/v2/versions/installer`.
+- Installer artifact: `https://maven.fabricmc.net/net/fabricmc/fabric-installer/{installerVersion}/fabric-installer-{installerVersion}.jar` plus `.sha256`.
+- Direct invocation from the fixed Instance root: `java -jar <staged-installer> server -mcversion <minecraftVersion> -loader <loaderVersion> -downloadMinecraft`.
+- Intentional choice: lock and execute the installer rather than the `/server/jar` launcher endpoint so setup completes before Start; installer transitive downloads remain inside the documented v1 provider trust boundary and independently materialized Mojang server bytes are checked against Mojang metadata.
 
 **Steps:**
-1. Validate exact Minecraft/loader compatibility through the Fabric Metadata API.
-2. At first resolution select the highest stable installer version returned by the official installer catalog, lock its Maven coordinate/URL/published digest in `providerArtifact`, and reuse it on retry.
-3. Invoke the verified installer noninteractively with exact versions and discover/validate the generated server launch JAR rather than assuming a permanent filename.
-4. Verify Mojang base-server downloads through Mojang metadata. Use generated-output digest/identity only as attempt-local discovery evidence; do not add it to strict local JSON or turn it into a later launch integrity lock.
-5. Store a provenance record beside fixtures with the real installer version, exact invocation, capture date, and sanitized generated tree used to validate discovery behavior.
+1. Introduce one narrow two-phase managed adapter contract: resolve one immutable installer input and Java requirement first, then prepare a generated launch with a selected Java executable. Provider-backed input is the persisted `ProviderArtifact` plus verified cache path; bundled input is the adopted relative path/SHA-256 staged through `stageVerifiedSetupInput` and never passed through `Acquirer`. Move Vanilla through the same dispatch without changing its locked artifact, cache, or launch behavior; do not add a generalized workflow engine.
+2. For provider-backed adapters, resolve every retry-sensitive fact before locking and encode a canonical versioned snapshot in `ProviderArtifact.ID`: platform, Minecraft version, platform version, installer version, effective Java major, and Mojang server size/SHA-1 when that output is verified. A locked retry parses this snapshot and performs no mutable catalog or version-metadata request. For bundled adapters, perform no provider catalog resolution, derive compatibility from the exact declaration and staged installer/output evidence, and require an explicit `process.java.minimum_version` so retry behavior is declaration-derived.
+3. Generalize `lockedVanillaJavaMajor`, managed preparation planning, and final-target handling so they dispatch by platform instead of silently applying Vanilla assumptions. Replace server-specific progress IDs/text with the canonical cross-adapter IDs `provider-metadata`, `artifact-cache`, `artifact-download`, `artifact-verify`, `installer-execute`, `launch-discovery`, `java-inspect`, `java-catalog`, `java-download`, `java-extract`, `java-validate`, `java-activate`, and `commit`; Vanilla reports installer execution/discovery as explicit skips where appropriate.
+4. Reuse `Acquirer` for the one persisted provider-backed Fabric installer artifact. Validate the exact declared Minecraft/loader pair through the official Fabric Metadata API, select the highest stable installer by deterministic version comparison, require its Maven SHA-256 sidecar, resolve redirects through the existing allowlist policy, and put the full immutable requirement snapshot in the artifact ID. Catalog selection/download is skipped when `setup.managed.installer` supplies bundled bytes.
+5. For provider-backed setup, resolve exact Mojang server metadata and Fabric `min_java_version` before locking, taking the higher declared major and snapshotting it in the artifact ID. Before installer execution, let the manager reuse/install that exact Java and resolve its executable without requiring completed generated launch state. Bundled setup uses the explicit declaration major and validates the generated exact versions without mutable provider metadata.
+6. Snapshot candidate launch files before execution. Copy the verified cached or bundled installer into Rootlet's private staging area, execute it directly with the selected Java, fixed declared versions, the Instance root as cwd, no shell, and a 30-minute context deadline. Use the existing Unix process-group and Windows Job Object cancellation path and sanitize captured output.
+7. Discover Fabric launch candidates after successful installation. Incomplete setup must produce a changed validated launch fingerprint; reject a successful no-op installer even when stale output is structurally valid. Completed setup skips installer execution and revalidates the committed closure directly. Reject missing, ambiguous, escaped, incomplete, merely name-matching, or server-start side effects. Candidate paths/digests remain attempt-local evidence; persist only `GeneratedLaunch`.
+8. Treat `fabric-server-launch.jar` and every regular file referenced by its relative manifest `Class-Path` as one validated launch closure. At Start, copy that closure into a private staged tree while preserving relative layout, keep the Instance root as cwd for `server.jar`/launcher properties, and execute the staged launcher. Never relocate the launcher JAR alone. Add a fixture-backed probe that loads the staged launcher far enough to prove class/dependency resolution without starting Minecraft.
+9. Keep unit tests offline with fake HTTP and a fake Java installer process. Cover provider and bundled input, immutable snapshot parsing, compatible unchanged retries, staged closure relocation, and completion idempotence. Add fixtures from a real official installer run with installer coordinate, checksum source, exact argv, capture date, OS, Java major, and sanitized generated tree; keep real provider/install execution behind the existing opt-in smoke gate.
 
 **Verification:**
-- Run: `go test ./internal/minecraft/managed -run 'Test.*Fabric'`
-- Expect: compatibility, stable-installer selection, metadata drift, fake installer output, missing/conflicting output, and retry fixtures pass.
+- Run: `go test ./internal/minecraft/managed -run 'Test.*(Adapter|Vanilla|Fabric|Acquire)'`
+- Run: `go test ./internal/minecraft -run 'Test.*(Managed|Fabric|Preparation|Progress|Java|Launch|Timeout|Cancel|Descendant)'`
+- Run: `go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig`
+- Run: `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/minecraft/managed ./internal/minecraft`
+- Expect: Vanilla remains unchanged; provider and bundled Fabric inputs, exact compatibility, stable installer choice, immutable snapshot lock, no-metadata locked retry, Java-before-installer ordering, fake installer discovery, validated unchanged retry, stale/escaped/ambiguous output rejection, preserved staged classpath closure, timeout/cancellation, and generated JAR launch pass. The local Windows command is compile-only; Task 13 still requires executing Windows CI evidence.
 
 **Completion Criteria:**
-- Exact Fabric declarations deterministically lock installer identity and produce one contained launch target.
+- Vanilla and Fabric use one explicit two-phase adapter lifecycle; provider and bundled Fabric declarations execute only private staged installer bytes and commit one validated contained JAR launch closure without starting the server. Provider retries are fully determined by the single persisted artifact snapshot.
 
 **Re-entry / Idempotence:**
-- The persisted installer coordinate/digest, not a newly returned catalog order, controls retry.
+- The persisted provider artifact snapshot or adopted bundled declaration/digest controls retry. A failed or cancelled incomplete attempt may reuse verified input bytes but must produce a changed validated launch fingerprint; a completed attempt revalidates output and must neither redownload nor rerun the installer.
 
 ## Task 7: Implement the NeoForge adapter
 
-**Why:** NeoForge uses exact Maven installer coordinates and generated launch scripts/argfiles.
+**Why:** NeoForge uses exact Maven installer coordinates and coordinate-owned generated argument files.
 
-**Risk:** High; generated paths must be discovered rather than constructed from versions.
+**Risk:** High; installer identity and coordinate-to-path mapping must remain exact, while unrelated generated scripts must not become an implicit managed-launch path.
 
 **Files:**
 - Create: `internal/minecraft/managed/neoforge.go`
 - Create: `internal/minecraft/managed/neoforge_test.go`
-- Create fixtures under: `internal/minecraft/managed/testdata/neoforge/`
+- Create fixtures and provenance under: `internal/minecraft/managed/testdata/neoforge/`
+- Modify: `internal/minecraft/managed.go`
+- Modify: `internal/minecraft/preparation_progress.go`
+- Modify: `internal/minecraft/managed/http.go`
+- Modify: `internal/minecraft/managed/http_test.go`
+- Modify: `internal/minecraft/managed_test.go`
+- Modify: `internal/minecraft/process_test.go`
+
+**Suggested External Review:** Review exact coordinate validation, deterministic current/historical argument-file paths, and contained regular-file checks before Task 7 is marked complete.
+
+**Authoritative Provider Inputs:**
+- Current version catalog: `https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml`.
+- Current installer artifact: `https://maven.neoforged.net/releases/net/neoforged/neoforge/{neoForgeVersion}/neoforge-{neoForgeVersion}-installer.jar` plus required `.sha256`.
+- Historical Minecraft `1.20.1` catalog: `https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml`; its installable NeoForge releases use exact coordinate `net.neoforged:forge:1.20.1-47.x` and `forge-1.20.1-47.x-installer.jar` plus required `.sha256`.
+- Version compatibility: Minecraft `1.20.2+` maps to NeoForge prefix `<minecraft-minor>.<minecraft-patch>.`, with an omitted patch normalized to zero. Minecraft `1.20.1` requires the historical `1.20.1-47.` prefix; bare `47.x` metadata entries without an available exact installer are not accepted. Earlier Minecraft versions are rejected as unsupported. The complete declared version must exist verbatim in the matching Maven metadata.
+- Direct invocation from the fixed Instance root: `java -jar <staged-installer> --installServer`.
+- Coordinate-owned launch targets: current NeoForge writes `libraries/net/neoforged/neoforge/{neoForgeVersion}/unix_args.txt` and `win_args.txt`; historical Minecraft `1.20.1` writes the same filenames below `libraries/net/neoforged/forge/{neoForgeVersion}/`. Generated launch scripts and `user_jvm_args.txt` are outside the managed adapter contract.
 
 **Steps:**
-1. Resolve the exact declared NeoForge coordinate from official Maven metadata and require a published SHA-256 or SHA-1 sidecar.
-2. Run the verified installer with `--installServer` and discover Unix/Windows argfile targets from generated scripts/files.
-3. Validate that discovered targets are contained, structurally consistent with the exact declaration, and not unrelated stale output.
-4. Store a provenance record beside fixtures with the real installer coordinate, exact invocation, capture date, and sanitized generated tree used to validate discovery behavior.
+1. Parse exact Minecraft compatibility deterministically: for `1.20.2+`, require NeoForge prefix `<minor>.<patch>.` with omitted patch normalized to zero; for `1.20.1`, require historical prefix `1.20.1-47.`; reject earlier or malformed Minecraft versions and prefix collisions. Never select latest/recommended or infer the release suffix.
+2. For provider-backed setup, require that the complete declared version exists in the matching official Maven metadata, construct exact coordinate `net.neoforged:forge:<version>` for Minecraft `1.20.1` or `net.neoforged:neoforge:<version>` for `1.20.2+`, require its published SHA-256 sidecar without downgrade fallback, and lock the final allowlisted URL/digest through `Acquirer`. Snapshot Minecraft version, declared platform version, exact coordinate, effective Java major, and the adapter schema in the artifact ID so retry reads no mutable metadata. Bundled setup skips Maven access and uses the adopted SHA-256 plus exact declaration.
+3. Resolve the exact Mojang Java major before provider locking; bundled setup requires the explicit declaration major. Let the shared lifecycle prepare Java first, then run the private staged installer as direct argv `--installServer` from the fixed Instance root with the shared 30-minute timeout and process-tree cancellation.
+4. Derive the expected Unix and Windows argument-file paths directly from the exact locked coordinate. Do not read, execute, require, fingerprint, or parse `run.sh`, `run.bat`, or `user_jvm_args.txt`; those files belong only to an explicitly selected script process.
+5. After successful installer exit, require the two expected coordinate-owned argument files to be contained regular non-symlink files. Treat their contents and installer-created `libraries/` tree as opaque NeoForge output rather than reimplementing the loader's classpath and module-path rules.
+6. Commit `GeneratedLaunch{mode: "argfile"}` with the deterministic Unix and Windows paths. Completed retries reuse that launch without rerunning the installer. Final launch uses the existing generic selected-argfile staging boundary, fixed Instance root working directory, Rootlet-owned JVM/heap arguments, and application/server arguments.
+7. Keep focused provider/bundled tests for exact coordinate/SHA-256 locking, direct installer invocation, deterministic current/historical output paths, missing/unsafe expected files, idempotent completion, and shared cancellation behavior. Record real installer provenance without checking in or parsing generated scripts, argument-file contents, or transitive libraries.
 
 **Verification:**
 - Run: `go test ./internal/minecraft/managed -run 'Test.*NeoForge'`
-- Expect: exact coordinate, digest, script/argfile discovery, stale output, escaped output, and partial install fixtures pass.
+- Run: `go test ./internal/minecraft -run 'Test.*(NeoForge|Managed|Preparation|Progress|Java|Argfile|Launch|Timeout|Cancel|Descendant)'`
+- Run: `go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig`
+- Run: `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/minecraft/managed ./internal/minecraft`
+- Expect: provider and bundled input, exact coordinate/prefix including historical and omitted-patch cases, required SHA-256, no-metadata locked retry, Java-before-installer ordering, deterministic coordinate-owned Unix/Windows targets, contained regular-file checks, host target selection, timeout, and cancellation pass without live network. The local Windows command is compile-only; Task 13 still requires executing Windows CI evidence.
 
 **Completion Criteria:**
-- NeoForge returns one valid platform argfile contract or a typed preparation failure.
+- An exact provider or bundled NeoForge declaration executes one verified staged installer and commits the contained coordinate-owned Unix/Windows argument-file paths, or returns a typed sanitized preparation failure. Generated scripts remain unrelated artifacts, and provider retries are fully determined by the single persisted artifact snapshot.
 
 **Re-entry / Idempotence:**
-- The locked Maven coordinate/digest and validated output fingerprint identify completion.
+- The locked provider snapshot or adopted bundled declaration/digest controls retry. Generated output is fully revalidated after failed attempts, including compatible unchanged output; exact committed launch equality identifies completion.
+
+## Task 7A: Validate managed Fabric and NeoForge through the UI
+
+**Why:** Exercise the real operator flow after two managed modloader adapters exist, before copying any incorrect product or API assumptions into Forge.
+
+**Risk:** Medium; the wizard must expose only implemented adapters, preserve exact platform versions, and represent preparation failures without weakening backend authority.
+
+**Files:**
+- Modify: `web/src/lib/components/InstanceOnboarding.svelte`
+- Modify if contract presentation requires it: `web/src/lib/components/PreparationPreviewDialog.svelte`
+- Modify: `web/src/lib/components/InstanceOnboarding.test.ts`
+- Verify: `web/src/lib/rootlet.ts`
+
+**Steps:**
+1. Follow the project Svelte MCP workflow, then replace the Vanilla-only managed wording and allow managed Vanilla, Fabric, and NeoForge while keeping managed Forge visibly unavailable.
+2. Require and preserve exact Fabric Loader or NeoForge versions for managed declarations, use adapter-specific examples/help text, and keep existing-JAR behavior unchanged.
+3. Confirm the preparation preview and post-create guidance display the backend-owned plan/progress/failure state for both adapters without inventing client-side lifecycle stages.
+4. Run component and browser flows for managed Fabric and NeoForge from initialization through preparation review. Record a real successful flow when provider access is available; otherwise record the exact unavailable dependency and retain deterministic API/component evidence.
+
+**Verification:**
+- Run: `npm test -- --run`
+- Run: `npm run check`
+- Run: `npm run build`
+- Run: `make test`
+- Run: `git diff --check`
+- Manual: use agent-browser at desktop and 390x844 to create managed Fabric and NeoForge declarations, verify exact platform versions in the review, enter preparation, inspect failure/success truth, confirm Forge remains disabled, and require a clean browser console with no horizontal overflow.
+
+**Completion Criteria:**
+- The wizard can create and review managed Fabric and NeoForge declarations with exact platform versions, enters the authoritative preparation flow for each, and does not advertise managed Forge as available.
+
+**Re-entry / Idempotence:**
+- Existing initialized identity remains immutable; repeating a fresh-root browser scenario produces the same declaration and preparation plan without adding client-owned setup state.
 
 ## Task 8: Implement the Forge adapter
 
@@ -377,7 +464,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Create fixtures under: `internal/minecraft/managed/testdata/forge/`
 
 **Steps:**
-1. Construct the exact official Maven coordinate from declared Minecraft and Forge versions and require its published SHA-1 sidecar; do not scrape latest/recommended pages.
+1. Reuse the Task 6 provider-or-bundled adapter lifecycle. Construct the exact official Maven coordinate from declared Minecraft and Forge versions and require its published SHA-1 sidecar; do not scrape latest/recommended pages.
 2. Run the verified installer with `--installServer`, then discover and validate generated scripts/argfiles.
 3. Reject missing, conflicting, escaped, or stale-unrelated output and preserve retry safety after partial installation.
 4. Store a provenance record beside fixtures with the real installer coordinate, exact invocation, capture date, and sanitized generated tree used to validate discovery behavior.
@@ -399,8 +486,8 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 **Risk:** High; stale output, local revision conflicts, cross-platform target choice, and stop escalation meet here.
 
 **Files:**
-- Create: `internal/minecraft/managed.go`
-- Create: `internal/minecraft/managed_test.go`
+- Modify: `internal/minecraft/managed.go`
+- Modify: `internal/minecraft/managed_test.go`
 - Modify: `internal/minecraft/process.go`
 - Modify: `internal/minecraft/process_test.go`
 - Modify: `internal/minecraft/script_windows.go`
@@ -413,7 +500,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Modify: `internal/minecraft/rcon_test.go`
 
 **Steps:**
-1. Persist provider artifact lock before installer execution; after success commit generated launch/completion against the same local revision lineage.
+1. Complete platform dispatch for Vanilla, Fabric, NeoForge, and Forge through the Task 6 adapter lifecycle; persist each provider artifact lock before installer execution and commit generated launch/completion against the same local revision lineage.
 2. Snapshot candidate outputs before installer execution. Accept new/changed output, or unchanged output only when adapter-specific content proves it matches the exact locked declaration; reject unrelated stale/no-op results. Candidate identities and digests are attempt-local evidence only and are not persisted in `instance.json`.
 3. Resolve managed Java from local generated launch and Hook/external targets from definition; fixed Instance root is the only cwd.
 4. Preserve exact JVM/heap/target/application argv ordering, family-owned script/exec args, controlled Unix shebang invocation, Windows script unsupported capability, and bare exec `PATH` behavior.
@@ -543,7 +630,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Modify or delete obsolete tests/fixtures under: `internal/manifest/`, `internal/instanceconfig/`, `internal/minecraft/`, `internal/app/`
 
 **Steps:**
-1. Add Ubuntu and Windows CI jobs that run Go tests; Windows must execute instanceconfig, managed, minecraft, and app suites rather than only compile them. Keep frontend check/build on Ubuntu.
+1. Add Ubuntu and Windows CI jobs that run Go tests; Windows must execute instanceconfig, managed, minecraft, and app suites rather than only compile them. Windows evidence must include staged fake Fabric/NeoForge installers, descendant termination, CRLF/backslash `run.bat` parsing, and Windows argfile launch selection. Keep frontend check/build on Ubuntu.
 2. Remove obsolete working-directory, process-level args, warning-only unknown field, format-v1, replacement import, preservation, and Re-import code/tests.
 3. Update README for deployment, optional manifest detection and explicit import, direct guided initialization, setup-before-Start, local authority, editing, export, reset, provider trust boundary, and recovery.
 4. Add opt-in provider smoke `ROOTLET_LIVE_PROVIDER_TESTS=1 go test ./internal/minecraft/managed -run 'TestLiveProviderMetadata|TestLiveManagedInstall' -count=1 -v`. Metadata cases record provider/version/digest; managed-install cases use disposable roots to exercise real invocation and output discovery for Fabric, NeoForge, and Forge. Record results or explicit network/resource-unavailable disposition; checked-in provenance fixtures remain required.

@@ -399,7 +399,7 @@ func (m *Manager) loadInstanceState(ctx context.Context) instanceState {
 		if process.Java.MinimumVersion != nil {
 			state.launch.JavaVersion = *process.Java.MinimumVersion
 		}
-		if providerMajor, err := lockedVanillaJavaMajor(document.Definition, document.Local); err == nil && providerMajor != nil && state.launch.JavaVersion < *providerMajor {
+		if providerMajor, err := lockedManagedJavaMajor(document.Definition, document.Local); err == nil && providerMajor != nil && state.launch.JavaVersion < *providerMajor {
 			state.launch.JavaVersion = *providerMajor
 		}
 		if document.Local.Java != nil {

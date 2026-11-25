@@ -47,16 +47,16 @@ func (c *Cache) Ensure(ctx context.Context, artifact Artifact, fetcher ArtifactF
 	if err := c.secureCacheDirectory(); err != nil {
 		return "", false, err
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerCache, State: ProgressRunning, Action: "Checking verified server cache"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactCache, State: ProgressRunning, Action: "Checking verified artifact cache"})
 	if valid, err := c.validCached(ctx, name, artifact); err != nil {
 		return "", false, err
 	} else if valid {
-		reportProgress(ctx, ProgressUpdate{Stage: ProgressServerCache, State: ProgressCompleted, Action: "Verified cached server package"})
-		reportProgress(ctx, ProgressUpdate{Stage: ProgressServerDownload, State: ProgressSkipped, Action: "Server download skipped; verified cache is available"})
-		reportProgress(ctx, ProgressUpdate{Stage: ProgressServerVerify, State: ProgressCompleted, Action: "Cached server package passed integrity verification"})
+		reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactCache, State: ProgressCompleted, Action: "Verified cached provider artifact"})
+		reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactDownload, State: ProgressSkipped, Action: "Artifact download skipped; verified cache is available"})
+		reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactVerify, State: ProgressCompleted, Action: "Cached provider artifact passed integrity verification"})
 		return key, true, nil
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerCache, State: ProgressCompleted, Action: "No valid cached server package was found"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactCache, State: ProgressCompleted, Action: "No valid cached provider artifact was found"})
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -75,13 +75,13 @@ func (c *Cache) Ensure(ctx context.Context, artifact Artifact, fetcher ArtifactF
 		return "", false, err
 	}
 	cleanup := func() { _ = root.Remove(temporaryName) }
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerDownload, State: ProgressRunning, Action: "Downloading server package"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactDownload, State: ProgressRunning, Action: "Downloading provider artifact"})
 	if err := fetcher.FetchArtifact(ctx, artifact, temporary); err != nil {
 		temporary.Close()
 		cleanup()
 		return "", false, err
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerDownload, State: ProgressCompleted, Action: "Server package downloaded"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactDownload, State: ProgressCompleted, Action: "Provider artifact downloaded"})
 	if _, err := temporary.Seek(0, io.SeekStart); err != nil {
 		temporary.Close()
 		cleanup()
@@ -93,7 +93,7 @@ func (c *Cache) Ensure(ctx context.Context, artifact Artifact, fetcher ArtifactF
 		cleanup()
 		return "", false, err
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerVerify, State: ProgressRunning, Action: "Verifying downloaded server package"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactVerify, State: ProgressRunning, Action: "Verifying downloaded provider artifact"})
 	if _, err := io.Copy(hasher, contextReader{ctx: ctx, reader: temporary}); err != nil {
 		temporary.Close()
 		cleanup()
@@ -105,7 +105,7 @@ func (c *Cache) Ensure(ctx context.Context, artifact Artifact, fetcher ArtifactF
 		cleanup()
 		return "", false, &IntegrityError{Expected: artifact.Integrity.Value, Actual: actual}
 	}
-	reportProgress(ctx, ProgressUpdate{Stage: ProgressServerVerify, State: ProgressCompleted, Action: "Server package passed integrity verification"})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressArtifactVerify, State: ProgressCompleted, Action: "Provider artifact passed integrity verification"})
 	if err := errors.Join(temporary.Sync(), temporary.Close()); err != nil {
 		cleanup()
 		return "", false, err

@@ -28,6 +28,10 @@ type Acquisition struct {
 }
 
 func (a *Acquirer) Acquire(ctx context.Context, expected instanceconfig.State, locked *Artifact, resolve Resolver) (Acquisition, error) {
+	return a.AcquireValidated(ctx, expected, locked, resolve, nil)
+}
+
+func (a *Acquirer) AcquireValidated(ctx context.Context, expected instanceconfig.State, locked *Artifact, resolve Resolver, validate func(Artifact) error) (Acquisition, error) {
 	if a == nil || a.HTTP == nil || a.Cache == nil || a.Lock == nil {
 		return Acquisition{}, errors.New("managed artifact acquirer is not configured")
 	}
@@ -39,6 +43,11 @@ func (a *Acquirer) Acquire(ctx context.Context, expected instanceconfig.State, l
 		artifact = *locked
 		if err := validateIntegrity(artifact.Integrity); err != nil {
 			return Acquisition{}, err
+		}
+		if validate != nil {
+			if err := validate(artifact); err != nil {
+				return Acquisition{}, err
+			}
 		}
 	} else {
 		reportProgress(ctx, ProgressUpdate{Stage: ProgressProviderMetadata, State: ProgressRunning, Action: "Resolving provider metadata"})
@@ -52,6 +61,11 @@ func (a *Acquirer) Acquire(ctx context.Context, expected instanceconfig.State, l
 		candidate, err = a.HTTP.ResolveArtifact(ctx, candidate)
 		if err != nil {
 			return Acquisition{}, err
+		}
+		if validate != nil {
+			if err := validate(candidate); err != nil {
+				return Acquisition{}, err
+			}
 		}
 		artifact, state, lockReused, err = a.Lock.LockProviderArtifact(expected, candidate)
 		if err != nil {

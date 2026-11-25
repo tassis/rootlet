@@ -1,0 +1,42 @@
+{
+  "capturedAt": "2026-11-25",
+  "minecraftVersion": "1.21.1",
+  "loaderVersion": "0.16.9",
+  "installerVersion": "1.1.2",
+  "installerURL": "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.2/fabric-installer-1.1.2.jar",
+  "installerSHA256URL": "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.2/fabric-installer-1.1.2.jar.sha256",
+  "installerSHA256": "61e035bf7bf70153e127440ce34de47c9036f0a2d0c65d1529454bd35ceefe4f",
+  "java": "Eclipse Temurin 21.0.13.1+2 JRE",
+  "host": "linux-amd64",
+  "invocation": [
+    "java",
+    "-jar",
+    "fabric-installer-1.1.2.jar",
+    "server",
+    "-dir",
+    "live-instance",
+    "-mcversion",
+    "1.21.1",
+    "-loader",
+    "0.16.9",
+    "-downloadMinecraft"
+  ],
+  "serverSize": 51627615,
+  "serverSHA1": "59353fb40c36d304f2035d51e7d6e6baa98dc05c",
+  "launcherSHA256": "a58749b0e3faa25d405433122e0910c35ea0fb373917154fa779084dd498793b",
+  "loaderSHA256": "b1b1d05e9ee52c6bb968fecf4f7e0e4ead8ec890ba9503c213df0daa8431f1fa",
+  "intermediarySHA256": "6059157dfb4a536ec151697004f74f6004b7d346b289c2f89849e0e585aa36fa",
+  "stagedLaunchSmoke": "passed; Rootlet staged launcher, server, and manifest classpath closure, bound fabric.gameJarPath to the staged server, and reached the expected EULA stop",
+  "sanitizedTree": [
+    "fabric-server-launch.jar",
+    "server.jar",
+    "libraries/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar",
+    "libraries/org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar",
+    "libraries/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar",
+    "libraries/org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar",
+    "libraries/org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar",
+    "libraries/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar",
+    "libraries/net/fabricmc/intermediary/1.21.1/intermediary-1.21.1.jar",
+    "libraries/net/fabricmc/fabric-loader/0.16.9/fabric-loader-0.16.9.jar"
+  ]
+}

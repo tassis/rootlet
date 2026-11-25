@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	rootletinstance "github.com/tassis/rootlet/internal/instance"
+	managedprovider "github.com/tassis/rootlet/internal/minecraft/managed"
 )
 
 func stageFinalLaunch(ctx context.Context, root string, state instanceState) (resolvedInstanceLaunch, []stagedSetupInput, error) {
@@ -35,6 +36,48 @@ func stageFinalLaunch(ctx context.Context, root string, state instanceState) (re
 	}
 	if relative == "" {
 		return resolved, nil, nil
+	}
+	if process.Family == rootletinstance.FamilyJava && state.document.Definition.Setup.Mode == rootletinstance.SetupManaged && state.document.Definition.Minecraft != nil && state.document.Definition.Minecraft.Platform == "fabric" {
+		snapshot := managedprovider.FabricSnapshot{
+			Minecraft: state.document.Definition.Minecraft.Version,
+			Loader:    valueOfString(state.document.Definition.Minecraft.PlatformVersion),
+		}
+		managed := state.document.Local.Setup.Managed
+		if managed != nil && managed.InstallerInput.ProviderArtifact != nil {
+			locked, err := managedprovider.DecodeFabricArtifactID(managed.InstallerInput.ProviderArtifact.ID)
+			if err != nil {
+				return resolvedInstanceLaunch{}, nil, fmt.Errorf("read locked Fabric launch requirements: %w", err)
+			}
+			snapshot = locked
+		}
+		closure, err := managedprovider.InspectFabricLaunch(root, snapshot)
+		if err != nil {
+			return resolvedInstanceLaunch{}, nil, fmt.Errorf("validate Fabric launch closure: %w", err)
+		}
+		staged, err := stageFabricLaunchClosure(ctx, root, closure, snapshot)
+		if err != nil {
+			return resolvedInstanceLaunch{}, nil, fmt.Errorf("stage Fabric launch closure: %w", err)
+		}
+		original := filepath.Join(root, filepath.FromSlash(relative))
+		resolved.Spec.Args = append([]string{}, resolved.Spec.Args...)
+		replaced := false
+		jarIndex := -1
+		for index, argument := range resolved.Spec.Args {
+			if argument == original {
+				resolved.Spec.Args[index] = staged.Path
+				replaced = true
+				if index > 0 && resolved.Spec.Args[index-1] == "-jar" {
+					jarIndex = index - 1
+				}
+			}
+		}
+		if !replaced || jarIndex < 0 {
+			_ = staged.Close()
+			return resolvedInstanceLaunch{}, nil, errors.New("resolved Fabric launcher is missing from launch arguments")
+		}
+		serverProperty := "-Dfabric.gameJarPath=" + filepath.Join(filepath.Dir(staged.Path), filepath.FromSlash(closure.Server))
+		resolved.Spec.Args = append(resolved.Spec.Args[:jarIndex], append([]string{serverProperty}, resolved.Spec.Args[jarIndex:]...)...)
+		return resolved, []stagedSetupInput{staged}, nil
 	}
 	var expectedIntegrity *rootletinstance.Integrity
 	if definition := state.document.Definition; definition.Setup.Mode == rootletinstance.SetupManaged && definition.Minecraft != nil && definition.Minecraft.Platform == "vanilla" && state.document.Local.Setup.Managed != nil && state.document.Local.Setup.Managed.InstallerInput.ProviderArtifact != nil {

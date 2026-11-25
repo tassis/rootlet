@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -447,6 +448,49 @@ func TestResolveReportsMissingHostArgfileAsUnsupportedCapability(t *testing.T) {
 	_, err := resolveInstanceDefinitionWithInventoryForOS(context.Background(), t.TempDir(), definition, rootletinstance.LocalState{Java: &rootletinstance.JavaLocalState{Runtime: "system:test"}}, "windows", provider)
 	if !errors.Is(err, ErrUnsupportedCapability) {
 		t.Fatalf("resolve error = %v, want unsupported capability", err)
+	}
+}
+
+func TestResolveManagedNeoForgeSelectsHostArgfile(t *testing.T) {
+	root := t.TempDir()
+	unix, windows := "libraries/net/neoforged/neoforge/21.1.200/unix_args.txt", "libraries/net/neoforged/neoforge/21.1.200/win_args.txt"
+	for _, target := range []string{unix, windows} {
+		path := filepath.Join(root, filepath.FromSlash(target))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("args"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	minimum := 21
+	definition := rootletinstance.Definition{
+		Kind:      rootletinstance.KindMinecraftJava,
+		Minecraft: &rootletinstance.MinecraftMetadata{Version: "1.21.1", Platform: "neoforge", PlatformVersion: stringPointerIfSet("21.1.200")},
+		Setup:     rootletinstance.Setup{Mode: rootletinstance.SetupManaged, Managed: &rootletinstance.ManagedSetup{}},
+		Process: rootletinstance.Process{Family: rootletinstance.FamilyJava, Java: &rootletinstance.JavaProcess{
+			MinimumVersion: &minimum, JVMArgs: []string{}, Args: []string{"nogui"},
+		}},
+	}
+	local := rootletinstance.LocalState{
+		Java: &rootletinstance.JavaLocalState{Runtime: "system:test"},
+		Setup: rootletinstance.LocalSetup{Mode: rootletinstance.SetupManaged, Managed: &rootletinstance.ManagedLocalState{
+			InstallerInput: rootletinstance.InstallerInput{Source: "bundled"}, Completed: true,
+			GeneratedLaunch: &rootletinstance.GeneratedLaunch{Mode: rootletinstance.JavaModeArgfile, UnixArgsFile: &unix, WindowsArgsFile: &windows},
+		}},
+	}
+	provider := &staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:test", Source: runtimejava.SourceSystem, Executable: "/java", Major: 21, Valid: true,
+	}}}}
+	for _, test := range []struct{ goos, target string }{{"linux", unix}, {"windows", windows}} {
+		resolved, err := resolveInstanceDefinitionWithInventoryForOS(context.Background(), root, definition, local, test.goos, provider)
+		if err != nil {
+			t.Fatalf("resolve %s: %v", test.goos, err)
+		}
+		want := "@" + filepath.Join(root, filepath.FromSlash(test.target))
+		if resolved.Target != test.target || !slices.Contains(resolved.Spec.Args, want) {
+			t.Fatalf("resolve %s = target %q, args %#v; want %q", test.goos, resolved.Target, resolved.Spec.Args, want)
+		}
 	}
 }
 

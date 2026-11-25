@@ -153,7 +153,7 @@ func TestHTTPFetchArtifactReportsMeasuredByteProgress(t *testing.T) {
 		t.Fatalf("progress updates = %#v, want running bytes and completion", updates)
 	}
 	last := updates[len(updates)-1]
-	if last.Stage != ProgressServerDownload || last.State != ProgressCompleted || last.Completed != int64(len(data)) || last.Total != int64(len(data)) {
+	if last.Stage != ProgressArtifactDownload || last.State != ProgressCompleted || last.Completed != int64(len(data)) || last.Total != int64(len(data)) {
 		t.Fatalf("final progress = %#v", last)
 	}
 	measured := false
