@@ -148,3 +148,52 @@ func TestKillStopPolicyTerminatesScriptProcessGroup(t *testing.T) {
 	}
 	t.Fatalf("script child PID %d remained after process-group kill (last error: %v)", childPID, err)
 }
+
+func TestNaturalLeaderExitReapsOwnedDescendantBeforeOffline(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(root, "bin", "server")
+	mustWrite(t, executable, "#!/bin/sh\nsleep 300 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' $! > child.pid\nexit 0\n")
+	if err := os.Chmod(executable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	definition := localExecDefinition("bin/server", "unused")
+	definition.Process.Stop = rootletinstance.StopPolicy{Method: "kill"}
+	saveLocalDefinition(t, root, definition, rootletinstance.LocalState{})
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childPath := filepath.Join(root, "child.pid")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(childPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("leader did not record descendant PID")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitForOffline(t, manager)
+	child, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, childPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		err = syscall.Kill(child, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("owned descendant %d survived leader exit: %v", child, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

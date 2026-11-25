@@ -17,7 +17,7 @@ import (
 
 var errJavaInstallerUnavailable = errors.New("managed Java installer is unavailable")
 
-const managedInstallerTimeout = 30 * time.Minute
+const defaultManagedInstallerTimeout = 30 * time.Minute
 
 func (m *Manager) prepareManaged(ctx context.Context, document instanceconfig.Document, state instanceconfig.State) (instanceconfig.Document, instanceconfig.State, error) {
 	if document.Definition.Minecraft == nil {
@@ -63,7 +63,11 @@ func (m *Manager) prepareManaged(ctx context.Context, document instanceconfig.Do
 	if err := m.ensureManagedJavaRuntime(ctx, document.Definition.Process.Java, document.Local.Java, resolved.JavaMajor); err != nil {
 		return document, state, fmt.Errorf("prepare Java runtime: %w", err)
 	}
-	prepareRequest := managedprovider.PrepareRequest{Root: m.root, Timeout: managedInstallerTimeout}
+	installerTimeout := m.managedInstallerTimeout
+	if installerTimeout <= 0 {
+		installerTimeout = defaultManagedInstallerTimeout
+	}
+	prepareRequest := managedprovider.PrepareRequest{Root: m.root, Timeout: installerTimeout}
 	var stagedInstaller stagedSetupInput
 	if resolved.Installer != nil {
 		java, err := m.resolvePreparedManagedJava(ctx, document.Definition.Process.Java, document.Local.Java, resolved.JavaMajor)
@@ -86,7 +90,7 @@ func (m *Manager) prepareManaged(ctx context.Context, document instanceconfig.Do
 		prepareRequest.JavaExecutable = java.Executable
 		prepareRequest.InstallerPath = stagedInstaller.Path
 		prepareRequest.Run = func(runCtx context.Context, command string, arguments []string, directory string) error {
-			timeoutCtx, cancel := context.WithTimeout(runCtx, managedInstallerTimeout)
+			timeoutCtx, cancel := context.WithTimeout(runCtx, prepareRequest.Timeout)
 			defer cancel()
 			return runPreparationCommand(timeoutCtx, command, arguments, directory, io.Discard)
 		}
@@ -139,7 +143,7 @@ func (m *Manager) stageManagedInstaller(ctx context.Context, installer managedpr
 		if err != nil || relative == ".." || filepath.IsAbs(relative) || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 			return stagedSetupInput{}, errors.New("provider installer cache path escapes the Instance root")
 		}
-		return stageInstanceFile(ctx, m.root, filepath.ToSlash(relative), &installer.Integrity, "installer-")
+		return stageInstanceFile(ctx, m.root, filepath.ToSlash(relative), &installer.Integrity, "installer-", 0)
 	default:
 		return stagedSetupInput{}, fmt.Errorf("unsupported managed installer source %q", installer.Source)
 	}

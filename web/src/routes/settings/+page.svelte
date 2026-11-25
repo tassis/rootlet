@@ -49,7 +49,6 @@
   let dirty = $derived(settings !== undefined && managedDirectory.trim() !== originalDirectory);
   let busy = $derived(saving || installing);
 
-  $effect(() => settingsDirty.set(dirty));
   onDestroy(() => settingsDirty.set(false));
   onMount(() => {
     void loadSettings();
@@ -117,10 +116,16 @@
     settings = document;
     managedDirectory = document.java.managedDirectory;
     originalDirectory = document.java.managedDirectory;
+    settingsDirty.set(false);
+  }
+
+  function setManagedDirectory(value: string) {
+    managedDirectory = value;
+    settingsDirty.set(settings !== undefined && value.trim() !== originalDirectory);
   }
 
   function resetChanges() {
-    managedDirectory = originalDirectory;
+    setManagedDirectory(originalDirectory);
     settingsError = '';
     notice = '';
   }
@@ -218,11 +223,11 @@
               <span>Managed Java directory</span>
               <div class="path-control">
                 <FolderTree size={17} />
-                <input bind:value={managedDirectory} disabled={busy} placeholder=".rootlet/java" spellcheck="false" />
+                <input value={managedDirectory} disabled={busy} placeholder=".rootlet/java" spellcheck="false" oninput={(event) => setManagedDirectory(event.currentTarget.value)} />
               </div>
               <small>Optional. Relative paths stay inside <code>{$instance.root}</code>; absolute paths may share Java across instances. Leave blank to use <code>.rootlet/java</code>.</small>
             </label>
-            <button type="button" class="default-button" disabled={managedDirectory === '' || busy} onclick={() => (managedDirectory = '')}>Use portable default</button>
+            <button type="button" class="default-button" disabled={managedDirectory === '' || busy} onclick={() => setManagedDirectory('')}>Use portable default</button>
           </div>
 
           <dl class="path-facts">
@@ -287,9 +292,8 @@
                   <div><dt>Vendor</dt><dd title={runtime.vendor || 'Unknown'}>{runtime.vendor || 'Unknown'}</dd></div>
                   <div><dt>Version</dt><dd title={`${runtime.version || 'Unknown'}${runtime.major ? ` (Java ${runtime.major})` : ''}`}>{runtime.version || 'Unknown'}{runtime.major ? ` (Java ${runtime.major})` : ''}</dd></div>
                   <div><dt>Architecture</dt><dd title={runtime.architecture || 'Unknown'}>{runtime.architecture || 'Unknown'}</dd></div>
-                  <div class="path-detail"><dt>Executable</dt><dd title={runtime.executable}>{runtime.executable}</dd></div>
                 </dl>
-                {#if runtime.error}<p class="runtime-error"><AlertTriangle size={13} /> {runtime.error}</p>{/if}
+                {#if runtime.unavailableReason}<p class="runtime-error"><AlertTriangle size={13} /> {runtime.unavailableReason === 'probe-failed' ? 'Runtime validation failed. Rescan or reinstall this Java runtime.' : 'This Java runtime is unavailable.'}</p>{/if}
                 {#if runtime.installedRelease && runtime.availableRelease && runtime.installedRelease.releaseName !== runtime.availableRelease.releaseName}
                   <p class="update-note">A newer Temurin {runtime.major} release is available. Installing that major again replaces the managed slot.</p>
                 {/if}
@@ -414,7 +418,6 @@
   .runtime-entry-head small.valid { color: #a8c88b; }
   .runtime-entry dl { margin: 12px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
   .runtime-entry dl > div { min-width: 0; }
-  .runtime-entry .path-detail { grid-column: 1 / -1; }
   .runtime-entry dt { margin-bottom: 4px; color: #66717b; font: 650 8px ui-monospace, monospace; letter-spacing: 0.05em; text-transform: uppercase; }
   .runtime-entry dd { margin: 0; overflow: hidden; color: #aab4bc; font: 9px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
   .runtime-error, .update-note, .install-pending, .catalog-loading { margin: 11px 0 0; display: flex; align-items: flex-start; gap: 6px; color: #c99182; font-size: 9px; line-height: 1.5; }
@@ -460,7 +463,6 @@
     .default-button { width: 100%; }
     .install-button { width: 100%; }
     .runtime-entry dl { grid-template-columns: 1fr; }
-    .runtime-entry .path-detail { grid-column: auto; }
     .settings-actions { gap: 6px; }
     .settings-actions button { height: 34px; padding: 0 9px; font-size: 10px; }
     .runtime-dialog { width: calc(100vw - 20px); max-height: calc(100vh - 20px); }

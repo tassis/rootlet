@@ -139,7 +139,7 @@ func TestManagedPreparationPlanBlocksUnsupportedPlatform(t *testing.T) {
 	manager := &Manager{}
 	document := instanceconfig.Document{Definition: rootletinstance.Definition{
 		Setup:     rootletinstance.Setup{Mode: rootletinstance.SetupManaged},
-		Minecraft: &rootletinstance.MinecraftMetadata{Platform: "forge", Version: "1.21.1"},
+		Minecraft: &rootletinstance.MinecraftMetadata{Platform: "quilt", Version: "1.21.1"},
 	}}
 	plan := manager.buildPreparationPlan(context.Background(), document)
 	step := preparationPlanStep(plan, "platform-support")
@@ -224,6 +224,82 @@ args=["nogui"]
 	launchArgs := readTestFile(t, filepath.Join(root, "neoforge-launch-args"))
 	if !strings.Contains(launchArgs, "@"+filepath.Join(root, ".rootlet", "staging")) || strings.Contains(launchArgs, filepath.Join(root, filepath.FromSlash(*generated.UnixArgsFile))) {
 		t.Fatalf("NeoForge launch did not use the staged argument file: %q", launchArgs)
+	}
+}
+
+func TestManagedForgeBundledPreparationCommitsAndDoesNotRerun(t *testing.T) {
+	root := t.TempDir()
+	installer := filepath.Join(root, "forge-installer.jar")
+	mustWrite(t, installer, "bundled-installer")
+	fixture := filepath.Join(root, "fixture")
+	writeManagedForgeOutput(t, fixture, "1.20.1-47.2.0")
+	java := filepath.Join(root, "fake-java")
+	mustWrite(t, java, `#!/bin/sh
+set -eu
+case " $* " in
+  *" --installServer "*)
+    printf 'run\n' >> forge-installer-runs
+    cp -R fixture/libraries .
+    exit 0
+    ;;
+esac
+printf '%s\n' "$*" > forge-launch-args
+while IFS= read -r line; do [ "$line" = stop ] && exit 0; done
+`)
+	if err := os.Chmod(java, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "instance.toml"), `schema_version=1
+kind="minecraft-java"
+[setup]
+mode="managed"
+installer="forge-installer.jar"
+[minecraft]
+version="1.20.1"
+platform="forge"
+platform_version="1.20.1-47.2.0"
+[process.java]
+minimum_version=17
+jvm_args=[]
+args=["nogui"]
+`)
+	manager := mustManager(t, root)
+	manager.SetJavaRuntimeInventory(&staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:forge-java", Source: runtimejava.SourceSystem, Executable: java, Major: 17, Valid: true,
+	}}}})
+	if step := preparationPlanStep(manager.Instance().PreparationPlan, "installer-execute"); step.Decision != "run" || !strings.Contains(step.Detail, "forge") {
+		t.Fatalf("Forge installer plan = %#v", step)
+	}
+	if err := manager.Prepare(); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	document, _, err := manager.instanceStore.Load()
+	generated := document.Local.Setup.Managed.GeneratedLaunch
+	if err != nil || !document.Local.Setup.Managed.Completed || generated == nil || generated.Mode != rootletinstance.JavaModeArgfile || generated.UnixArgsFile == nil || generated.WindowsArgsFile == nil {
+		t.Fatalf("prepared Forge state = %#v / %v", document.Local.Setup.Managed, err)
+	}
+	if *generated.UnixArgsFile != "libraries/net/minecraftforge/forge/1.20.1-47.2.0/unix_args.txt" || *generated.WindowsArgsFile != "libraries/net/minecraftforge/forge/1.20.1-47.2.0/win_args.txt" {
+		t.Fatalf("generated Forge launch = %#v", generated)
+	}
+	if runs := strings.Count(readTestFile(t, filepath.Join(root, "forge-installer-runs")), "run"); runs != 1 {
+		t.Fatalf("installer runs after first Prepare = %d", runs)
+	}
+	if err := manager.Prepare(); err != nil {
+		t.Fatalf("completed Prepare() error = %v", err)
+	}
+	if runs := strings.Count(readTestFile(t, filepath.Join(root, "forge-installer-runs")), "run"); runs != 1 {
+		t.Fatalf("completed preparation reran installer: %d", runs)
+	}
+	if err := manager.AcceptEULA(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(); err != nil {
+		t.Fatalf("Forge Start() error = %v", err)
+	}
+	stopAndWait(t, manager)
+	launchArgs := readTestFile(t, filepath.Join(root, "forge-launch-args"))
+	if !strings.Contains(launchArgs, "@"+filepath.Join(root, ".rootlet", "staging")) || strings.Contains(launchArgs, filepath.Join(root, filepath.FromSlash(*generated.UnixArgsFile))) {
+		t.Fatalf("Forge launch did not use the staged argument file: %q", launchArgs)
 	}
 }
 
@@ -557,6 +633,135 @@ args=[]
 	}
 }
 
+func TestManagedForgeInstallerCancellationKillsDescendantAndLeavesRetryableState(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "forge-installer.jar"), "bundled-installer")
+	java := filepath.Join(root, "fake-java")
+	mustWrite(t, java, `#!/bin/sh
+set -eu
+sleep 300 &
+child=$!
+printf '%s\n' "$child" > forge-installer-child
+touch forge-installer-started
+wait "$child"
+`)
+	if err := os.Chmod(java, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "instance.toml"), `schema_version=1
+kind="minecraft-java"
+[setup]
+mode="managed"
+installer="forge-installer.jar"
+[minecraft]
+version="1.20.1"
+platform="forge"
+platform_version="1.20.1-47.2.0"
+[process.java]
+minimum_version=17
+jvm_args=[]
+args=[]
+`)
+	manager := mustManager(t, root)
+	manager.SetJavaRuntimeInventory(&staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:forge-java", Source: runtimejava.SourceSystem, Executable: java, Major: 17, Valid: true,
+	}}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- manager.PrepareContext(ctx) }()
+	started := filepath.Join(root, "forge-installer-started")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for Forge installer")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled PrepareContext() error = %v", err)
+	}
+	document, _, err := manager.instanceStore.Load()
+	if err != nil || document.Local.Setup.Managed.Completed || document.Local.Setup.Managed.GeneratedLaunch != nil {
+		t.Fatalf("cancelled Forge state = %#v, %v", document.Local.Setup.Managed, err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, filepath.Join(root, "forge-installer-child"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		err = syscall.Kill(child, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Forge installer descendant %d survived cancellation: %v", child, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestManagedForgeInstallerTimeoutKillsDescendantAndLeavesRetryableState(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "forge-installer.jar"), "bundled-installer")
+	java := filepath.Join(root, "fake-java")
+	mustWrite(t, java, `#!/bin/sh
+set -eu
+sleep 300 &
+child=$!
+printf '%s\n' "$child" > forge-timeout-child
+wait "$child"
+`)
+	if err := os.Chmod(java, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "instance.toml"), `schema_version=1
+kind="minecraft-java"
+[setup]
+mode="managed"
+installer="forge-installer.jar"
+[minecraft]
+version="1.20.1"
+platform="forge"
+platform_version="1.20.1-47.2.0"
+[process.java]
+minimum_version=17
+jvm_args=[]
+args=[]
+`)
+	manager := mustManager(t, root)
+	manager.managedInstallerTimeout = 250 * time.Millisecond
+	manager.SetJavaRuntimeInventory(&staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:forge-java", Source: runtimejava.SourceSystem, Executable: java, Major: 17, Valid: true,
+	}}}})
+	if err := manager.PrepareContext(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed out PrepareContext() error = %v", err)
+	}
+	document, _, err := manager.instanceStore.Load()
+	if err != nil || document.Local.Setup.Managed.Completed || document.Local.Setup.Managed.GeneratedLaunch != nil {
+		t.Fatalf("timed out Forge state = %#v, %v", document.Local.Setup.Managed, err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, filepath.Join(root, "forge-timeout-child"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err = syscall.Kill(child, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Forge installer descendant %d survived timeout: %v", child, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestManagedVanillaPreparationLaunchAndCacheReuse(t *testing.T) {
 	root := t.TempDir()
 	server := []byte("server-jar")
@@ -704,6 +909,11 @@ args=["nogui"]
 	}
 	if state, action := readinessState(preparedInstance.Readiness, "setup"), readinessAction(preparedInstance.Readiness, "setup"); state != "ready" || action != "" {
 		t.Fatalf("prepared setup readiness = %q/%q, want ready without action", state, action)
+	}
+	setupDetail := readinessCheck(preparedInstance.Readiness, "setup").Detail
+	artifact := document.Local.Setup.Managed.InstallerInput.ProviderArtifact
+	if strings.Contains(setupDetail, artifact.ID) || strings.Contains(setupDetail, artifact.Integrity.Value) || !strings.Contains(setupDetail, "locked and verified") {
+		t.Fatalf("prepared setup readiness exposed provider authority: %q", setupDetail)
 	}
 	if strings.Contains(strings.Join(manager.Logs(0).Lines, "\n"), "[Rootlet] Started") {
 		t.Fatal("Prepare emitted a process start log")
@@ -901,6 +1111,16 @@ func writeManagedNeoForgeOutput(t *testing.T, root, minecraftVersion, version st
 	}
 	mustWrite(t, filepath.Join(root, filepath.FromSlash(unix)), "installer-owned unix arguments")
 	mustWrite(t, filepath.Join(root, filepath.FromSlash(windows)), "installer-owned windows arguments")
+}
+
+func writeManagedForgeOutput(t *testing.T, root, version string) {
+	t.Helper()
+	directory := "libraries/net/minecraftforge/forge/" + version
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(directory)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, filepath.FromSlash(directory+"/unix_args.txt")), "installer-owned Unix arguments")
+	mustWrite(t, filepath.Join(root, filepath.FromSlash(directory+"/win_args.txt")), "installer-owned Windows arguments")
 }
 
 func writeManagedZip(t *testing.T, path string, files map[string]string) {

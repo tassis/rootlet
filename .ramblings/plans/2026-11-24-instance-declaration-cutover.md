@@ -3,7 +3,7 @@
 **Goal:** Replace the development-era instance manifest and local configuration with the accepted one-time declaration, setup, launch, API, and UI contract.
 **Current Risk:** High. The shared model crosses parser, strict local JSON, runtime, API, and frontend boundaries; setup adds long-running commands, verified-byte execution, provider trust, and cross-platform behavior.
 **Approach:** Make the initial Go cutover one buildable checkpoint that updates every direct consumer, then add preparation and provider adapters behind stable interfaces. Keep provider transport, each platform adapter, manager integration, API, and UI as separate reviewable tasks. Preserve atomic writes, revision guards, operation serialization, process ownership, static SPA output, and single-binary deployment.
-**Verification Strategy:** Use golden schema/local-state fixtures, temporary-root lifecycle tests, adversarial file-replacement tests, fake HTTP/installers, race tests, Windows CI execution, frontend checks/build, and an operator-driven `agent-browser` matrix. Unit tests never require live services; a concrete opt-in provider smoke records either immutable evidence or network unavailability.
+**Verification Strategy:** Use golden schema/local-state fixtures, temporary-root lifecycle tests, adversarial file-replacement tests, fake HTTP/installers, race tests, frontend checks/build, and an operator-driven `agent-browser` matrix. Unit tests never require live services; a concrete opt-in provider smoke records either immutable evidence or network unavailability. Live Windows execution verification was explicitly deferred by the operator on 2026-11-25 and is not a completion gate.
 **Parent Mission:** Rootlet Product Foundation
 **Parent Phase:** Phase 2 — Instance Declaration Cutover
 
@@ -363,7 +363,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Run: `go test ./internal/minecraft -run 'Test.*(Managed|Fabric|Preparation|Progress|Java|Launch|Timeout|Cancel|Descendant)'`
 - Run: `go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig`
 - Run: `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/minecraft/managed ./internal/minecraft`
-- Expect: Vanilla remains unchanged; provider and bundled Fabric inputs, exact compatibility, stable installer choice, immutable snapshot lock, no-metadata locked retry, Java-before-installer ordering, fake installer discovery, validated unchanged retry, stale/escaped/ambiguous output rejection, preserved staged classpath closure, timeout/cancellation, and generated JAR launch pass. The local Windows command is compile-only; Task 13 still requires executing Windows CI evidence.
+- Expect: Vanilla remains unchanged; provider and bundled Fabric inputs, exact compatibility, stable installer choice, immutable snapshot lock, no-metadata locked retry, Java-before-installer ordering, fake installer discovery, validated unchanged retry, stale/escaped/ambiguous output rejection, preserved staged classpath closure, timeout/cancellation, and generated JAR launch pass. Live Windows verification is explicitly deferred and is not a completion gate for this cutover.
 
 **Completion Criteria:**
 - Vanilla and Fabric use one explicit two-phase adapter lifecycle; provider and bundled Fabric declarations execute only private staged installer bytes and commit one validated contained JAR launch closure without starting the server. Provider retries are fully determined by the single persisted artifact snapshot.
@@ -412,7 +412,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Run: `go test ./internal/minecraft -run 'Test.*(NeoForge|Managed|Preparation|Progress|Java|Argfile|Launch|Timeout|Cancel|Descendant)'`
 - Run: `go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig`
 - Run: `GOOS=windows GOARCH=amd64 go test -exec=true ./internal/minecraft/managed ./internal/minecraft`
-- Expect: provider and bundled input, exact coordinate/prefix including historical and omitted-patch cases, required SHA-256, no-metadata locked retry, Java-before-installer ordering, deterministic coordinate-owned Unix/Windows targets, contained regular-file checks, host target selection, timeout, and cancellation pass without live network. The local Windows command is compile-only; Task 13 still requires executing Windows CI evidence.
+- Expect: provider and bundled input, exact coordinate/prefix including historical and omitted-patch cases, required SHA-256, no-metadata locked retry, Java-before-installer ordering, deterministic coordinate-owned Unix/Windows targets, contained regular-file checks, host target selection, timeout, and cancellation pass without live network. Live Windows verification is explicitly deferred and is not a completion gate for this cutover.
 
 **Completion Criteria:**
 - An exact provider or bundled NeoForge declaration executes one verified staged installer and commits the contained coordinate-owned Unix/Windows argument-file paths, or returns a typed sanitized preparation failure. Generated scripts remain unrelated artifacts, and provider retries are fully determined by the single persisted artifact snapshot.
@@ -420,23 +420,26 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 **Re-entry / Idempotence:**
 - The locked provider snapshot or adopted bundled declaration/digest controls retry. Generated output is fully revalidated after failed attempts, including compatible unchanged output; exact committed launch equality identifies completion.
 
-## Task 7A: Validate managed Fabric and NeoForge through the UI
+## Task 7A: Expose managed and direct launch modes through the UI
 
-**Why:** Exercise the real operator flow after two managed modloader adapters exist, before copying any incorrect product or API assumptions into Forge.
+**Why:** Exercise the real operator flow after two managed modloader adapters exist and let fresh roots declare the already-supported script and executable process families before copying any incorrect product or API assumptions into Forge.
 
-**Risk:** Medium; the wizard must expose only implemented adapters, preserve exact platform versions, and represent preparation failures without weakening backend authority.
+**Risk:** Medium; the wizard must expose only implemented managed adapters, preserve exact platform versions, generate valid external script/exec declarations without shell command ambiguity, and represent preparation failures without weakening backend authority.
 
 **Files:**
 - Modify: `web/src/lib/components/InstanceOnboarding.svelte`
 - Modify if contract presentation requires it: `web/src/lib/components/PreparationPreviewDialog.svelte`
-- Modify: `web/src/lib/components/InstanceOnboarding.test.ts`
+- Create or modify a focused pure helper and Node test under: `web/src/lib/`, `web/test/`
+- Create: `web/src/lib/managed-version-catalog.json`
 - Verify: `web/src/lib/rootlet.ts`
 
 **Steps:**
-1. Follow the project Svelte MCP workflow, then replace the Vanilla-only managed wording and allow managed Vanilla, Fabric, and NeoForge while keeping managed Forge visibly unavailable.
-2. Require and preserve exact Fabric Loader or NeoForge versions for managed declarations, use adapter-specific examples/help text, and keep existing-JAR behavior unchanged.
-3. Confirm the preparation preview and post-create guidance display the backend-owned plan/progress/failure state for both adapters without inventing client-side lifecycle stages.
-4. Run component and browser flows for managed Fabric and NeoForge from initialization through preparation review. Record a real successful flow when provider access is available; otherwise record the exact unavailable dependency and retain deterministic API/component evidence.
+1. Follow the project Svelte MCP workflow, then replace the Vanilla-only managed wording and allow managed Vanilla, Fabric, and NeoForge while keeping managed Forge visibly unavailable. Keep every launch-method tile the same size at each responsive breakpoint.
+2. Store the maintained managed Minecraft/Fabric/NeoForge compatibility choices in one checked-in JSON catalog. Drive Minecraft and platform-version selectors from that catalog, preserve initialized exact values that are not in the current catalog, and keep existing-JAR behavior unchanged.
+3. Add explicit Script and Executable launch choices for fresh external setup. Script accepts contained Unix and/or Windows paths plus exact argv; executable accepts one bare command or contained relative path plus exact argv. Both use an explicit stop policy and omit Minecraft/Java fields rather than inventing hidden values.
+4. Preserve script/exec families when reopening setup, use the shared exact-argv parser for editable argument text, and keep script execution separate from managed adapters even when installer-generated scripts happen to exist.
+5. Confirm the preparation preview and post-create guidance display backend-owned plan/progress/failure state without inventing client-side lifecycle stages.
+6. Run component and browser flows for managed Fabric, managed NeoForge, script, and executable creation. Record a real managed flow when provider access is available; otherwise record the exact unavailable dependency and retain deterministic API/component evidence.
 
 **Verification:**
 - Run: `npm test -- --run`
@@ -444,10 +447,10 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Run: `npm run build`
 - Run: `make test`
 - Run: `git diff --check`
-- Manual: use agent-browser at desktop and 390x844 to create managed Fabric and NeoForge declarations, verify exact platform versions in the review, enter preparation, inspect failure/success truth, confirm Forge remains disabled, and require a clean browser console with no horizontal overflow.
+- Manual: use agent-browser at desktop and 390x844 to create managed Fabric, managed NeoForge, script, and executable declarations; verify exact platform versions and argv/targets in the resulting configuration; enter managed preparation review; confirm Forge remains disabled; and require a clean browser console with no horizontal overflow.
 
 **Completion Criteria:**
-- The wizard can create and review managed Fabric and NeoForge declarations with exact platform versions, enters the authoritative preparation flow for each, and does not advertise managed Forge as available.
+- The wizard presents uniform launch-method tiles; can create and review catalog-selected managed Fabric and NeoForge declarations with exact platform versions; enters the authoritative preparation flow for each; creates valid external script and executable declarations with exact argv; and does not advertise managed Forge as available.
 
 **Re-entry / Idempotence:**
 - Existing initialized identity remains immutable; repeating a fresh-root browser scenario produces the same declaration and preparation plan without adding client-owned setup state.
@@ -609,43 +612,41 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Run `svelte-autofixer` on every changed `.svelte` file until no issue or suggestion remains.
 - Run from `web/`: `npm run check`
 - Run from `web/`: `npm run build`
-- Operator-driven browser evidence with `agent-browser`: disposable roots cover `/` → `/console`, initialization consent/decline/recovery, the uninitialized Instance empty state, guided bootstrap without TOML, unchecked/explicit EULA confirmation, read-only manifest detection, dismiss/reopen/explicit root import, invalid manifest, format-v1 no-fallback error, preparing status polling, Hook digest mismatch, managed failure/retry, immutable setup, allowed edit/save, export, no Re-import, and desktop/mobile scrolling. Record commands/outcomes in checklist evidence; this is acceptance evidence, not a checked-in automated regression suite.
+- Operator-driven browser evidence was explicitly deferred by the operator on 2026-11-25. Do not represent desktop/mobile behavior or a clean console as verified; issues found during later real-world testing move into the planned frontend/backend refactor.
 
 **Completion Criteria:**
-- TypeScript/Svelte checks pass and the complete browser matrix has recorded evidence with a clean console.
+- TypeScript/Svelte tests, checks, build, and autofixer pass; the deferred browser-verification boundary is recorded without claiming UI acceptance evidence.
 
 **Re-entry / Idempotence:**
 - Resume from the first missing browser matrix row after rerunning `npm run check`.
 
-## Task 13: Add Windows execution evidence and close the cutover
+## Task 13: Close the cutover
 
-**Why:** Compile-only checks cannot establish Windows storage and unsupported-capability behavior required by Phase 2.
+**Why:** Remove obsolete behavior and collect the remaining documentation, provider, browser, embedding, and full-suite evidence required to close Phase 2. Live Windows execution evidence was explicitly deferred by the operator on 2026-11-25 and is not a completion gate.
 
-**Risk:** Medium-high; filesystem replacement and process behavior differ materially on Windows.
+**Risk:** Medium; obsolete behavior or incomplete operator documentation could leave the cutover internally inconsistent. Windows-specific runtime behavior remains deferred and unverified.
 
 **Files:**
-- Create: `.github/workflows/test.yml`
 - Modify: `README.md`
 - Verify: `web/embed.go`
 - Modify or delete obsolete tests/fixtures under: `internal/manifest/`, `internal/instanceconfig/`, `internal/minecraft/`, `internal/app/`
 
 **Steps:**
-1. Add Ubuntu and Windows CI jobs that run Go tests; Windows must execute instanceconfig, managed, minecraft, and app suites rather than only compile them. Windows evidence must include staged fake Fabric/NeoForge installers, descendant termination, CRLF/backslash `run.bat` parsing, and Windows argfile launch selection. Keep frontend check/build on Ubuntu.
+1. Record that live Windows execution evidence is deferred and must not be represented as verified; retain existing cross-platform implementation and tests without adding a Windows completion gate.
 2. Remove obsolete working-directory, process-level args, warning-only unknown field, format-v1, replacement import, preservation, and Re-import code/tests.
-3. Update README for deployment, optional manifest detection and explicit import, direct guided initialization, setup-before-Start, local authority, editing, export, reset, provider trust boundary, and recovery.
+3. Update README for deployment, optional manifest detection and explicit import, direct guided initialization, setup-before-Start, local authority, editing, export, reset, provider trust boundary, recovery, and the deferred Windows verification boundary.
 4. Add opt-in provider smoke `ROOTLET_LIVE_PROVIDER_TESTS=1 go test ./internal/minecraft/managed -run 'TestLiveProviderMetadata|TestLiveManagedInstall' -count=1 -v`. Metadata cases record provider/version/digest; managed-install cases use disposable roots to exercise real invocation and output discovery for Fabric, NeoForge, and Forge. Record results or explicit network/resource-unavailable disposition; checked-in provenance fixtures remain required.
-5. Run source searches, full tests, browser evidence review, and embedding/build checks without modifying generated output by hand.
+5. Run source searches, full tests, and embedding/build checks without modifying generated output by hand. Record browser/UI verification as deferred rather than reviewed.
 
 **Verification:**
 - Run: `go test ./...`
 - Run: `go test -race ./internal/instanceconfig ./internal/minecraft/managed ./internal/minecraft ./internal/app`
 - Run: `make test`
 - Run: `git diff --check`
-- Require: a completed Windows CI run for the relevant commit, or keep Phase 2 incomplete and record the unavailable external CI blocker.
-- Expect: no active development-era symbol/route/label remains; static frontend embeds; provider smoke disposition and browser matrix are recorded.
+- Expect: no active development-era symbol/route/label remains; static frontend embeds; provider smoke disposition is recorded; Windows runtime and UI browser behavior are clearly marked deferred rather than verified.
 
 **Completion Criteria:**
-- Full local verification passes, Windows tests executed in CI, browser/provider evidence is recorded, README matches behavior, and obsolete active behavior is absent.
+- Full local verification passes, provider evidence is recorded, README matches behavior and the Windows/UI verification boundaries, and obsolete active behavior is absent.
 
 **Re-entry / Idempotence:**
 - Resume from the first missing checklist evidence item, not from already passing suites.
@@ -663,7 +664,7 @@ The operator-approved execution order is now: Vanilla adapter → Vanilla manage
 - Review: final implementation diff
 
 **Steps:**
-1. Obtain final read-only external review of contract coverage, setup-code execution, provider trust, locking, sanitization, Windows/browser evidence, and obsolete-path removal.
+1. Obtain final read-only external review of contract coverage, setup-code execution, provider trust, locking, sanitization, the explicit Windows/UI-verification deferrals, and obsolete-path removal.
 2. Correct all blocking/high findings and rerun affected focused checks plus `make test`.
 3. Audit checklist evidence. Mark complete only with concrete command/review/browser/CI results; otherwise record the blocker and keep Phase 2 in progress.
 4. Synchronize mission Phase 2 status only after the checklist reaches `completed`.

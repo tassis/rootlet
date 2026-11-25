@@ -313,7 +313,7 @@ func TestUpdateAllowsOperationalFieldsButRejectsAdoptionIdentity(t *testing.T) {
 	}
 }
 
-func TestUpdateRebuildsIncompleteManagedIdentity(t *testing.T) {
+func TestUpdateRejectsIncompleteManagedIdentityWithoutDiscardingLockedState(t *testing.T) {
 	service := NewService(mustNewStore(t, t.TempDir()))
 	adopted, err := service.Bootstrap(BootstrapRequest{Source: BootstrapSourceUpload, Content: `schema_version=1
 kind="minecraft-java"
@@ -340,16 +340,16 @@ args=["nogui"]
 	updated.Definition.Minecraft.Platform = "fabric"
 	updated.Definition.Minecraft.PlatformVersion = stringPointer("0.16.9")
 	updated.Local.Java.Runtime = "managed:java-21"
-	document, _, err := service.Update(UpdateRequest{Expected: lockedState, Definition: updated.Definition, Local: updated.Local})
-	if err != nil {
-		t.Fatal(err)
+	if _, _, err := service.Update(UpdateRequest{Expected: lockedState, Definition: updated.Definition, Local: updated.Local}); !errors.Is(err, ErrResetRequired) {
+		t.Fatalf("incomplete managed identity update error = %v", err)
+	}
+	document, state, err := service.store.Load()
+	if err != nil || state != lockedState {
+		t.Fatalf("state after rejected identity update = %#v, %v; want %#v", state, err, lockedState)
 	}
 	managed := document.Local.Setup.Managed
-	if document.Definition.Minecraft.Platform != "fabric" || managed == nil || managed.Completed || managed.GeneratedLaunch != nil || managed.InstallerInput.ProviderArtifact != nil {
-		t.Fatalf("rebuilt managed identity = %#v / %#v", document.Definition.Minecraft, managed)
-	}
-	if document.Local.Java == nil || document.Local.Java.Runtime != "managed:java-21" {
-		t.Fatalf("preserved Java selection = %#v", document.Local.Java)
+	if document.Definition.Minecraft.Platform != "vanilla" || managed == nil || managed.InstallerInput.ProviderArtifact == nil || *managed.InstallerInput.ProviderArtifact != artifact {
+		t.Fatalf("rejected update changed locked managed state = %#v / %#v", document.Definition.Minecraft, managed)
 	}
 }
 
@@ -414,6 +414,11 @@ method="kill"
 	if err != nil {
 		t.Fatal(err)
 	}
+	changedIdentity := adopted.Document.Definition
+	changedIdentity.Kind = "different-kind"
+	if _, _, err := service.Update(UpdateRequest{Expected: adopted.State, Definition: changedIdentity, Local: adopted.Document.Local}); !errors.Is(err, ErrResetRequired) {
+		t.Fatalf("incomplete Hook identity update error = %v", err)
+	}
 	if _, _, err := service.CommitHookCompletion(State{Exists: true, Revision: strings.Repeat("0", 64)}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale completion error = %v", err)
 	}
@@ -444,6 +449,11 @@ args=[]
 	if err != nil {
 		t.Fatal(err)
 	}
+	incompleteChangedIdentity := adopted.Document.Definition
+	incompleteChangedIdentity.Minecraft.Version = "1.21.4"
+	if _, _, err := service.Update(UpdateRequest{Expected: adopted.State, Definition: incompleteChangedIdentity, Local: adopted.Document.Local}); !errors.Is(err, ErrResetRequired) {
+		t.Fatalf("incomplete managed identity update error = %v", err)
+	}
 	artifact := rootletinstance.ProviderArtifact{ID: "vanilla:1.21.1", URL: "https://piston-data.mojang.com/server.jar", Integrity: rootletinstance.Integrity{Algorithm: "sha1", Value: strings.Repeat("a", 40)}}
 	locked, state, reused, err := service.LockProviderArtifact(adopted.State, artifact)
 	if err != nil || reused || locked != artifact || state == adopted.State {
@@ -472,6 +482,16 @@ args=[]
 	if _, unchanged, err := service.CommitManagedCompletion(completedState, launch); err != nil || unchanged != completedState {
 		t.Fatalf("idempotent completion state = %#v, error = %v", unchanged, err)
 	}
+	editedDefinition := completed.Definition
+	editedDefinition.Name = stringPointer("Renamed after preparation")
+	publicLocal := completed.Local
+	publicLocal.Setup = rootletinstance.LocalSetup{Mode: rootletinstance.SetupManaged, Managed: &rootletinstance.ManagedLocalState{}}
+	edited, editedState, err := service.Update(UpdateRequest{Expected: completedState, Definition: editedDefinition, Local: publicLocal})
+	if err != nil || edited.Local.Setup.Managed == nil || !edited.Local.Setup.Managed.Completed || edited.Local.Setup.Managed.GeneratedLaunch == nil {
+		t.Fatalf("public marker update did not preserve completed setup = %#v, %#v, %v", edited.Local.Setup, editedState, err)
+	}
+	completed = edited
+	completedState = editedState
 	changedIdentity := completed.Definition
 	changedIdentity.Minecraft.Version = "1.21.4"
 	if _, _, err := service.Update(UpdateRequest{Expected: completedState, Definition: changedIdentity, Local: completed.Local}); !errors.Is(err, ErrResetRequired) {

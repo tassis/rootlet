@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	rootletinstance "github.com/tassis/rootlet/internal/instance"
@@ -33,14 +34,19 @@ func (s stagedSetupInput) Close() error {
 }
 
 func stageVerifiedSetupInput(ctx context.Context, root, relative, expectedDigest string) (stagedSetupInput, error) {
-	return stageInstanceFile(ctx, root, relative, &rootletinstance.Integrity{Algorithm: "sha256", Value: expectedDigest}, "setup-")
+	return stageInstanceFile(ctx, root, relative, &rootletinstance.Integrity{Algorithm: "sha256", Value: expectedDigest}, "setup-", 0)
 }
 
 func stageFinalTarget(ctx context.Context, root, relative string, expectedIntegrity *rootletinstance.Integrity) (stagedSetupInput, error) {
-	return stageInstanceFile(ctx, root, relative, expectedIntegrity, "target-")
+	limit := int64(0)
+	switch strings.ToLower(filepath.Base(relative)) {
+	case "unix_args.txt", "win_args.txt":
+		limit = 8 << 20
+	}
+	return stageInstanceFile(ctx, root, relative, expectedIntegrity, "target-", limit)
 }
 
-func stageInstanceFile(ctx context.Context, root, relative string, expectedIntegrity *rootletinstance.Integrity, prefix string) (stagedSetupInput, error) {
+func stageInstanceFile(ctx context.Context, root, relative string, expectedIntegrity *rootletinstance.Integrity, prefix string, limit int64) (stagedSetupInput, error) {
 	if err := ctx.Err(); err != nil {
 		return stagedSetupInput{}, err
 	}
@@ -57,6 +63,13 @@ func stageInstanceFile(ctx context.Context, root, relative string, expectedInteg
 	}
 	if declaredInfo.Mode()&os.ModeSymlink != 0 || !declaredInfo.Mode().IsRegular() {
 		return stagedSetupInput{}, fmt.Errorf("adopted setup input %q must be a regular file and not a final symlink", relative)
+	}
+	multipleLinks, err := finalTargetHasMultipleLinks(filepath.Join(root, rootRelative), declaredInfo)
+	if err != nil {
+		return stagedSetupInput{}, fmt.Errorf("inspect adopted setup input %q link identity: %w", relative, err)
+	}
+	if multipleLinks {
+		return stagedSetupInput{}, fmt.Errorf("adopted setup input %q must not have multiple hard links", relative)
 	}
 	source, err := rootHandle.Open(rootRelative)
 	if err != nil {
@@ -113,19 +126,41 @@ func stageInstanceFile(ctx context.Context, root, relative string, expectedInteg
 	if digest != nil {
 		destination = io.MultiWriter(staged, digest)
 	}
-	_, copyErr := io.Copy(destination, contextReader{ctx: ctx, reader: source})
+	var input io.Reader = contextReader{ctx: ctx, reader: source}
+	if limit > 0 {
+		input = io.LimitReader(input, limit+1)
+	}
+	written, copyErr := io.Copy(destination, input)
 	syncErr := staged.Sync()
 	closeErr := staged.Close()
 	if copyErr != nil || syncErr != nil || closeErr != nil {
 		_ = removeStage()
 		return stagedSetupInput{}, errors.Join(copyErr, syncErr, closeErr)
 	}
+	if limit > 0 && written > limit {
+		_ = removeStage()
+		return stagedSetupInput{}, fmt.Errorf("setup input %q exceeds the %d byte staging limit", relative, limit)
+	}
 	if expectedIntegrity != nil && hex.EncodeToString(digest.Sum(nil)) != expectedIntegrity.Value {
 		_ = removeStage()
 		return stagedSetupInput{}, fmt.Errorf("setup input %q digest changed: expected %s, got %s", relative, expectedIntegrity.Value, hex.EncodeToString(digest.Sum(nil)))
 	}
+	sourceAfter, err := source.Stat()
+	if err != nil || !sameStagedSourceState(info, sourceAfter) {
+		_ = removeStage()
+		return stagedSetupInput{}, fmt.Errorf("setup input %q changed while it was staged", relative)
+	}
+	currentInfo, err = rootHandle.Lstat(rootRelative)
+	if err != nil || currentInfo.Mode()&os.ModeSymlink != 0 || !sameStagedSourceState(sourceAfter, currentInfo) {
+		_ = removeStage()
+		return stagedSetupInput{}, fmt.Errorf("setup input %q changed while it was staged", relative)
+	}
 	absoluteStage := filepath.Join(root, relativeStage)
 	return stagedSetupInput{Path: absoluteStage, cleanup: func() error { return os.Remove(absoluteStage) }}, nil
+}
+
+func sameStagedSourceState(left, right os.FileInfo) bool {
+	return os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime() == right.ModTime()
 }
 
 type contextReader struct {
@@ -166,13 +201,16 @@ func runPreparationCommand(ctx context.Context, command string, args []string, d
 		_ = cmd.Wait()
 		return fmt.Errorf("attach setup process tree: %w", err)
 	}
-	defer process.Close()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	select {
 	case err := <-done:
+		ownershipErr := process.Close()
 		if err != nil {
-			return fmt.Errorf("setup command failed: %w", err)
+			return errors.Join(fmt.Errorf("setup command failed: %w", err), ownershipErr)
+		}
+		if ownershipErr != nil {
+			return fmt.Errorf("release setup process-tree ownership: %w", ownershipErr)
 		}
 		return nil
 	case <-ctx.Done():
@@ -184,6 +222,6 @@ func runPreparationCommand(ctx context.Context, command string, args []string, d
 			_ = terminatePreparationProcess(cmd, process, true)
 			<-done
 		}
-		return fmt.Errorf("setup command cancelled: %w", ctx.Err())
+		return errors.Join(fmt.Errorf("setup command cancelled: %w", ctx.Err()), process.Close())
 	}
 }

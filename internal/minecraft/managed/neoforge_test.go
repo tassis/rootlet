@@ -100,6 +100,43 @@ func TestNeoForgeBundledPreparationRecordsCoordinateArgfiles(t *testing.T) {
 	}
 }
 
+func TestNeoForgeIncompleteRetryRequiresBothFreshArgfiles(t *testing.T) {
+	root := t.TempDir()
+	major := 21
+	digest := strings.Repeat("d", 64)
+	installer := "installers/neoforge.jar"
+	resolution, err := (NeoForgeAdapter{}).Resolve(context.Background(), nil, ResolveRequest{
+		MinecraftVersion: "1.21.1", PlatformVersion: "21.1.200", JavaMinimum: &major,
+		InstallerInput: rootletinstance.InstallerInput{Source: "bundled", Path: &installer, SHA256: &digest},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeNeoForgeArgfiles(t, root, "1.21.1", "21.1.200")
+	_, err = (NeoForgeAdapter{}).Prepare(context.Background(), resolution, PrepareRequest{
+		Root: root, JavaExecutable: "/java", InstallerPath: "/neoforge.jar",
+		Run: func(context.Context, string, []string, string) error { return nil },
+	})
+	if !errors.Is(err, ErrPolicy) {
+		t.Fatalf("unchanged retry error = %v", err)
+	}
+	paths := filepath.Join(root, "libraries", "net", "neoforged", "neoforge", "21.1.200")
+	writeTestFile(t, filepath.Join(paths, "unix_args.txt"), "stale partial Unix arguments")
+	_, err = (NeoForgeAdapter{}).Prepare(context.Background(), resolution, PrepareRequest{
+		Root: root, JavaExecutable: "/java", InstallerPath: "/neoforge.jar",
+		Run: func(context.Context, string, []string, string) error {
+			if _, err := os.Stat(filepath.Join(paths, "unix_args.txt")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale partial output was not cleared: %v", err)
+			}
+			writeNeoForgeArgfiles(t, root, "1.21.1", "21.1.200")
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("partial retry error = %v", err)
+	}
+}
+
 func TestInspectNeoForgeLaunchUsesOnlyCoordinateArgfiles(t *testing.T) {
 	for _, test := range []struct {
 		minecraft, version, artifact string
@@ -148,6 +185,19 @@ func TestInspectNeoForgeLaunchRejectsMissingOrSymlinkedArgfile(t *testing.T) {
 	}
 	if _, err := InspectNeoForgeLaunch(root, snapshot); !errors.Is(err, ErrPolicy) {
 		t.Fatalf("symlinked argfile error = %v", err)
+	}
+	if err := os.Remove(unix); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, unix, "")
+	if _, err := InspectNeoForgeLaunch(root, snapshot); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("empty argfile error = %v", err)
+	}
+	if err := os.Truncate(unix, neoForgeArgfileLimit+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InspectNeoForgeLaunch(root, snapshot); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("oversized argfile error = %v", err)
 	}
 }
 

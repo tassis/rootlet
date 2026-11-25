@@ -64,21 +64,10 @@ export interface InstanceDefinition {
 
 export interface InstanceLocalState {
   java: { runtime: string } | null;
-  setup: {
-    mode: 'managed' | 'hook' | 'external';
-    managed?: {
-      installerInput: {
-        source: 'provider' | 'path';
-        path: string | null;
-        sha256: string | null;
-        providerArtifact: { id: string; url: string; integrity: { algorithm: string; value: string } } | null;
-      };
-      generatedLaunch: { mode: 'jar' | 'argfile'; jar: string | null; unixArgsFile: string | null; windowsArgsFile: string | null } | null;
-      completed: boolean;
-    };
-    hook?: { fingerprint: string; unixSha256: string | null; windowsSha256: string | null; completedFingerprint: string | null };
-    external?: Record<string, never>;
-  };
+  setup:
+    | { mode: 'managed'; managed: Record<string, never>; hook?: never; external?: never }
+    | { mode: 'hook'; hook: Record<string, never>; managed?: never; external?: never }
+    | { mode: 'external'; external: Record<string, never>; managed?: never; hook?: never };
 }
 
 export interface InstanceConfigurationStatus {

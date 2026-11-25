@@ -279,7 +279,7 @@ func (m *Manager) instanceSnapshot(inspectManifest bool) InstanceSnapshot {
 			setupCheck.State = "ready"
 			setupCheck.Detail = "Managed setup is complete."
 			if result.Deployment.Artifact != nil {
-				setupCheck.Detail = fmt.Sprintf("Managed setup is complete. %s is locked and verified with %s.", result.Deployment.Artifact.ID, strings.ToUpper(result.Deployment.Artifact.Algorithm))
+				setupCheck.Detail = fmt.Sprintf("Managed setup is complete. The provider artifact is locked and verified with %s.", strings.ToUpper(result.Deployment.Artifact.Algorithm))
 			}
 		} else {
 			setupCheck.State = "pending"

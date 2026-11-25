@@ -51,11 +51,25 @@ func TestHTTPMetadataPolicyLimitsAndShape(t *testing.T) {
 			t.Fatalf("URL %q error = %v", rawURL, err)
 		}
 	}
-	textClient := newHTTP(roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return response(http.StatusOK, "text/plain", strings.Repeat("a", 64)), nil
+	textBody := strings.Repeat("a", 70<<10)
+	textClient := newHTTP(roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		for _, mediaType := range []string{"text/plain", "application/xml", "text/xml"} {
+			if !strings.Contains(request.Header.Get("Accept"), mediaType) {
+				t.Fatalf("Text() Accept = %q, missing %q", request.Header.Get("Accept"), mediaType)
+			}
+		}
+		return response(http.StatusOK, "text/plain", textBody), nil
 	}), hosts, time.Second, time.Second)
-	if document, err := textClient.Text(context.Background(), "https://allowed.test/file.sha256"); err != nil || len(document.Data) != 64 || document.FinalURL == "" {
+	if document, err := textClient.Text(context.Background(), "https://allowed.test/file.sha256"); err != nil || len(document.Data) != len(textBody) || document.FinalURL == "" {
 		t.Fatalf("Text() = %#v, %v", document, err)
+	}
+	oversizeTextClient := newHTTP(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		result := response(http.StatusOK, "text/plain", "metadata")
+		result.ContentLength = metadataLimit + 1
+		return result, nil
+	}), hosts, time.Second, time.Second)
+	if _, err := oversizeTextClient.Text(context.Background(), "https://allowed.test/metadata.xml"); !errors.Is(err, ErrPolicy) {
+		t.Fatalf("oversize text error = %v", err)
 	}
 }
 

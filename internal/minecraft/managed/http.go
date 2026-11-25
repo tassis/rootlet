@@ -79,7 +79,7 @@ func (h *HTTP) JSON(ctx context.Context, rawURL string) (Document, error) {
 }
 
 func (h *HTTP) Text(ctx context.Context, rawURL string) (Document, error) {
-	return h.fetchDocument(ctx, rawURL, 64<<10, []string{"text/plain", "application/octet-stream", "application/xml", "text/xml"})
+	return h.fetchDocument(ctx, rawURL, metadataLimit, []string{"text/plain", "application/octet-stream", "application/xml", "text/xml"})
 }
 
 func (h *HTTP) fetchDocument(ctx context.Context, rawURL string, limit int64, mediaTypes []string) (Document, error) {
@@ -237,7 +237,7 @@ func (h *HTTP) request(ctx context.Context, rawURL string) (*http.Request, error
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Accept", "application/json, application/octet-stream, application/java-archive, application/zip")
+	request.Header.Set("Accept", "application/json, text/plain, application/xml, text/xml, application/octet-stream, application/java-archive, application/zip")
 	return request, nil
 }
 

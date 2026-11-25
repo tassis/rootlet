@@ -89,7 +89,7 @@ type instanceConfigurationInput struct {
 
 type instanceBootstrapInput struct {
 	Body struct {
-		Source      instanceconfig.BootstrapSource `json:"source,omitempty"`
+		Source      instanceconfig.BootstrapSource `json:"source,omitempty" enum:"root,upload"`
 		Content     string                         `json:"content,omitempty"`
 		JavaRuntime string                         `json:"javaRuntime,omitempty"`
 	}
@@ -146,7 +146,7 @@ type javaRuntimeService interface {
 }
 
 type javaInventoryOutput struct {
-	Body runtimejava.Inventory
+	Body javaInventory
 }
 
 type javaCatalogOutput struct {
@@ -160,7 +160,25 @@ type javaInstallInput struct {
 }
 
 type javaInstallOutput struct {
-	Body runtimejava.Descriptor
+	Body javaRuntimeDescriptor
+}
+
+type javaInventory struct {
+	Runtimes []javaRuntimeDescriptor `json:"runtimes"`
+}
+
+type javaRuntimeDescriptor struct {
+	ID                string               `json:"id"`
+	DisplayName       string               `json:"displayName"`
+	Vendor            string               `json:"vendor,omitempty"`
+	Version           string               `json:"version,omitempty"`
+	Major             int                  `json:"major,omitempty"`
+	Source            string               `json:"source"`
+	Valid             bool                 `json:"valid"`
+	UnavailableReason string               `json:"unavailableReason,omitempty" enum:"probe-failed,unavailable"`
+	Architecture      string               `json:"architecture,omitempty"`
+	InstalledRelease  *runtimejava.Release `json:"installedRelease,omitempty"`
+	AvailableRelease  *runtimejava.Release `json:"availableRelease,omitempty"`
 }
 
 type minecraftVersionCatalogOutput struct {
@@ -220,7 +238,7 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 	huma.Get(api, "/api/v1/settings", func(ctx context.Context, input *struct{}) (*applicationSettingsOutput, error) {
 		settings, err := settingsStore.Load()
 		if err != nil {
-			return nil, huma.Error500InternalServerError("read Rootlet settings", err)
+			return nil, huma.Error500InternalServerError("Rootlet settings could not be read.")
 		}
 		return &applicationSettingsOutput{Body: settings}, nil
 	})
@@ -229,21 +247,14 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 		if err == nil {
 			return &applicationSettingsOutput{Body: settings}, nil
 		}
-		if errors.Is(err, rootsettings.ErrConflict) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		var validationErr *rootsettings.ValidationError
-		if errors.As(err, &validationErr) {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		return nil, huma.Error500InternalServerError("save Rootlet settings", err)
+		return nil, settingsAPIError(err)
 	})
 	huma.Get(api, "/api/v1/java/inventory", func(ctx context.Context, input *struct{}) (*javaInventoryOutput, error) {
 		inventory, err := javaService.Inventory(ctx)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("read Java runtime inventory")
 		}
-		return &javaInventoryOutput{Body: inventory}, nil
+		return &javaInventoryOutput{Body: publicJavaInventory(inventory)}, nil
 	})
 	huma.Get(api, "/api/v1/java/catalog", func(ctx context.Context, input *struct{}) (*javaCatalogOutput, error) {
 		catalog, err := javaService.Available(ctx)
@@ -264,7 +275,7 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 		if err != nil {
 			return nil, javaAPIError(err, "install Java runtime")
 		}
-		return &javaInstallOutput{Body: runtime}, nil
+		return &javaInstallOutput{Body: publicJavaRuntime(runtime)}, nil
 	})
 	huma.Get(api, "/api/v1/instance/configuration", func(ctx context.Context, input *struct{}) (*instanceConfigurationOutput, error) {
 		configuration, err := manager.Configuration()
@@ -284,6 +295,9 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 		source := input.Body.Source
 		if source == "" {
 			source = instanceconfig.BootstrapSourceUpload
+		}
+		if source != instanceconfig.BootstrapSourceRoot && source != instanceconfig.BootstrapSourceUpload {
+			return nil, huma.Error400BadRequest("source must be root or upload")
 		}
 		if source == instanceconfig.BootstrapSourceUpload && strings.TrimSpace(input.Body.Content) == "" {
 			return nil, huma.Error400BadRequest("content is required for an uploaded declaration")
@@ -310,7 +324,7 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 	huma.Post(api, "/api/v1/instance/export", func(ctx context.Context, input *instanceExportInput) (*instanceExportOutput, error) {
 		destination, err := requestState(input.Body.ExpectedDestinationExists, input.Body.DestinationRevision, "destinationRevision")
 		if err != nil {
-			return nil, huma.Error400BadRequest(err.Error())
+			return nil, huma.Error400BadRequest("destinationRevision does not match expectedDestinationExists.")
 		}
 		preview, err := manager.OverwriteInstanceExport(instanceconfig.ExportOverwriteRequest{
 			ExpectedLocal:       instanceconfig.State{Exists: true, Revision: input.Body.LocalRevision},
@@ -348,7 +362,7 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 	huma.Get(api, "/api/v1/configuration", func(ctx context.Context, input *struct{}) (*serverSettingsOutput, error) {
 		settings, err := manager.ServerSettings()
 		if err != nil {
-			return nil, huma.Error500InternalServerError("read server settings", err)
+			return nil, serverSettingsAPIError(err, "read")
 		}
 		return &serverSettingsOutput{Body: settings}, nil
 	})
@@ -367,21 +381,11 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 		if err == nil {
 			return &serverSettingsOutput{Body: settings}, nil
 		}
-		if errors.Is(err, minecraft.ErrServerPropertiesNotFound) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		if errors.Is(err, minecraft.ErrServerSettingsConflict) {
-			return nil, huma.Error409Conflict(err.Error())
-		}
-		var validationErr *minecraft.ServerSettingsValidationError
-		if errors.As(err, &validationErr) {
-			return nil, huma.Error400BadRequest(err.Error())
-		}
-		return nil, huma.Error500InternalServerError("save server settings", err)
+		return nil, serverSettingsAPIError(err, "save")
 	})
 	huma.Post(api, "/api/v1/setup/eula", func(ctx context.Context, input *struct{}) (*actionOutput, error) {
 		if err := manager.AcceptEULA(); err != nil {
-			return nil, huma.Error500InternalServerError("accept Minecraft EULA", err)
+			return nil, huma.Error500InternalServerError("The Minecraft EULA acceptance could not be saved.")
 		}
 		return message("Minecraft EULA accepted"), nil
 	})
@@ -404,17 +408,18 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 
 	huma.Post(api, "/api/v1/instance/stop", func(ctx context.Context, input *struct{}) (*actionOutput, error) {
 		if err := manager.Stop(ctx); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
+			return nil, stopAPIError(err)
 		}
 		return message("server stop requested"), nil
 	})
 
 	huma.Post(api, "/api/v1/instance/command", func(ctx context.Context, input *commandInput) (*actionOutput, error) {
 		if err := manager.SendCommand(ctx, input.Body.Command); err != nil {
-			return nil, huma.Error409Conflict(err.Error())
+			return nil, commandAPIError(err)
 		}
 		return message("command sent"), nil
 	})
+	configureLifecycleOpenAPI(api.OpenAPI())
 
 	dist, err := webassets.Dist()
 	if err != nil {
@@ -424,9 +429,159 @@ func newHandler(manager *minecraft.Manager, version string, settingsStore *roots
 	return router, nil
 }
 
+func configureLifecycleOpenAPI(document *huma.OpenAPI) {
+	schemas := document.Components.Schemas.Map()
+	setup := schemas["Setup"]
+	setup.OneOf = []*huma.Schema{
+		discriminatedObject("mode", rootletinstance.SetupManaged, "managed", schemaReference("ManagedSetup")),
+		discriminatedObject("mode", rootletinstance.SetupHook, "hook", schemaReference("HookSetup")),
+		discriminatedObject("mode", rootletinstance.SetupExternal, "external", schemaReference("ExternalSetup")),
+	}
+	setup.Type, setup.Properties, setup.Required = "", nil, nil
+	setup.Discriminator = &huma.Discriminator{PropertyName: "mode"}
+
+	localSetup := schemas["LocalSetup"]
+	localSetup.OneOf = []*huma.Schema{
+		discriminatedObject("mode", rootletinstance.SetupManaged, "managed", markerObjectSchema()),
+		discriminatedObject("mode", rootletinstance.SetupHook, "hook", markerObjectSchema()),
+		discriminatedObject("mode", rootletinstance.SetupExternal, "external", markerObjectSchema()),
+	}
+	localSetup.Type, localSetup.Properties, localSetup.Required = "", nil, nil
+	localSetup.Discriminator = &huma.Discriminator{PropertyName: "mode"}
+
+	process := schemas["Process"]
+	process.OneOf = []*huma.Schema{
+		discriminatedProcess(rootletinstance.FamilyJava, "java", schemaReference("JavaProcess")),
+		discriminatedProcess(rootletinstance.FamilyScript, "script", schemaReference("ScriptProcess")),
+		discriminatedProcess(rootletinstance.FamilyExec, "exec", schemaReference("ExecProcess")),
+	}
+	process.Type, process.Properties, process.Required = "", nil, nil
+	process.Discriminator = &huma.Discriminator{PropertyName: "family"}
+
+	stop := schemas["StopPolicy"]
+	stopProperties := stop.Properties
+	stopRequired := []string{"method", "command", "timeoutSeconds"}
+	stdinStop := discriminatedObjectWithProperties("method", "stdin", stopProperties, stopRequired)
+	stdinStop.Properties["command"] = nonNullableSchema(stopProperties["command"])
+	stdinStop.Properties["timeoutSeconds"] = nonNullableSchema(stopProperties["timeoutSeconds"])
+	terminateStop := discriminatedObjectWithProperties("method", "terminate", stopProperties, stopRequired)
+	terminateStop.Properties["command"] = nullSchema()
+	terminateStop.Properties["timeoutSeconds"] = nonNullableSchema(stopProperties["timeoutSeconds"])
+	killStop := discriminatedObjectWithProperties("method", "kill", stopProperties, stopRequired)
+	killStop.Properties["command"] = nullSchema()
+	killStop.Properties["timeoutSeconds"] = nullSchema()
+	stop.OneOf = []*huma.Schema{stdinStop, terminateStop, killStop}
+	stop.Type, stop.Properties, stop.Required = "", nil, nil
+	stop.Discriminator = &huma.Discriminator{PropertyName: "method"}
+
+	javaProcess := schemas["JavaProcess"]
+	javaProperties := javaProcess.Properties
+	commonJavaRequired := []string{"minimumVersion", "initialHeap", "maximumHeap", "jvmArgs", "args"}
+	explicitJavaRequired := append([]string{"mode", "jar", "unixArgsFile", "windowsArgsFile"}, commonJavaRequired...)
+	managedJava := &huma.Schema{Type: huma.TypeObject, AdditionalProperties: false, Properties: selectedSchemaProperties(javaProperties, commonJavaRequired...), Required: commonJavaRequired}
+	jarJava := discriminatedObjectWithProperties("mode", rootletinstance.JavaModeJar, javaProperties, explicitJavaRequired)
+	jarJava.Properties["jar"] = nonNullableSchema(javaProperties["jar"])
+	jarJava.Properties["unixArgsFile"] = nullSchema()
+	jarJava.Properties["windowsArgsFile"] = nullSchema()
+	argfileJava := discriminatedObjectWithProperties("mode", rootletinstance.JavaModeArgfile, javaProperties, explicitJavaRequired)
+	argfileJava.Properties["jar"] = nullSchema()
+	argfileJava.AnyOf = []*huma.Schema{
+		{Type: huma.TypeObject, AdditionalProperties: true, Properties: map[string]*huma.Schema{"unixArgsFile": nonNullableSchema(javaProperties["unixArgsFile"])}, Required: []string{"unixArgsFile"}},
+		{Type: huma.TypeObject, AdditionalProperties: true, Properties: map[string]*huma.Schema{"windowsArgsFile": nonNullableSchema(javaProperties["windowsArgsFile"])}, Required: []string{"windowsArgsFile"}},
+	}
+	javaProcess.OneOf = []*huma.Schema{managedJava, jarJava, argfileJava}
+	javaProcess.Type, javaProcess.Properties, javaProcess.Required = "", nil, nil
+	for _, schema := range []*huma.Schema{setup, localSetup, process, stop, javaProcess} {
+		schema.PrecomputeMessages()
+	}
+}
+
+func schemaReference(name string) *huma.Schema {
+	return &huma.Schema{Ref: "#/components/schemas/" + name}
+}
+
+func discriminatedObject(discriminator, value, field string, fieldSchema *huma.Schema) *huma.Schema {
+	return &huma.Schema{
+		Type: huma.TypeObject, AdditionalProperties: false,
+		Properties: map[string]*huma.Schema{
+			discriminator: {Type: huma.TypeString, Const: value},
+			field:         fieldSchema,
+		},
+		Required: []string{discriminator, field},
+	}
+}
+
+func discriminatedProcess(family, field string, fieldSchema *huma.Schema) *huma.Schema {
+	return &huma.Schema{
+		Type: huma.TypeObject, AdditionalProperties: false,
+		Properties: map[string]*huma.Schema{
+			"family": {Type: huma.TypeString, Const: family},
+			field:    fieldSchema,
+			"stop":   schemaReference("StopPolicy"),
+		},
+		Required: []string{"family", field, "stop"},
+	}
+}
+
+func nonNullableSchema(schema *huma.Schema) *huma.Schema {
+	copy := *schema
+	copy.Nullable = false
+	return &copy
+}
+
+func nullSchema() *huma.Schema {
+	return &huma.Schema{Type: "null"}
+}
+
+func markerObjectSchema() *huma.Schema {
+	return &huma.Schema{Type: huma.TypeObject, AdditionalProperties: false}
+}
+
+func discriminatedObjectWithProperties(discriminator, value string, source map[string]*huma.Schema, required []string) *huma.Schema {
+	properties := make(map[string]*huma.Schema, len(source))
+	for name, schema := range source {
+		properties[name] = schema
+	}
+	properties[discriminator] = &huma.Schema{Type: huma.TypeString, Const: value}
+	return &huma.Schema{Type: huma.TypeObject, AdditionalProperties: false, Properties: properties, Required: required}
+}
+
+func selectedSchemaProperties(source map[string]*huma.Schema, names ...string) map[string]*huma.Schema {
+	properties := make(map[string]*huma.Schema, len(names))
+	for _, name := range names {
+		properties[name] = source[name]
+	}
+	return properties
+}
+
+func publicJavaInventory(inventory runtimejava.Inventory) javaInventory {
+	public := javaInventory{Runtimes: make([]javaRuntimeDescriptor, 0, len(inventory.Runtimes))}
+	for _, runtime := range inventory.Runtimes {
+		public.Runtimes = append(public.Runtimes, publicJavaRuntime(runtime))
+	}
+	return public
+}
+
+func publicJavaRuntime(runtime runtimejava.Descriptor) javaRuntimeDescriptor {
+	public := javaRuntimeDescriptor{
+		ID: runtime.ID, DisplayName: runtime.DisplayName, Vendor: runtime.Vendor, Version: runtime.Version,
+		Major: runtime.Major, Source: runtime.Source, Valid: runtime.Valid, Architecture: runtime.Architecture,
+		InstalledRelease: runtime.InstalledRelease, AvailableRelease: runtime.AvailableRelease,
+	}
+	if !runtime.Valid {
+		public.UnavailableReason = "unavailable"
+		if strings.TrimSpace(runtime.Error) != "" {
+			public.UnavailableReason = "probe-failed"
+		}
+	}
+	return public
+}
+
 func sanitizedInstance(snapshot minecraft.InstanceSnapshot) minecraft.InstanceSnapshot {
 	privateRoot := snapshot.Root
 	snapshot.Root = ""
+	snapshot.Deployment.Artifact = nil
+	snapshot.Deployment.PreparationError = sanitizedPublicText(snapshot.Deployment.PreparationError, privateRoot)
 	snapshot.Configuration.Path = instanceconfig.FileName
 	snapshot.Launch.Java = ""
 	snapshot.Launch.Target = ""
@@ -457,6 +612,12 @@ func sanitizedInstance(snapshot minecraft.InstanceSnapshot) minecraft.InstanceSn
 		case "configuration":
 			if check.State == "blocked" {
 				check.Detail = "Instance configuration is invalid. Review the diagnostics."
+			} else {
+				check.Detail = sanitizedPublicText(check.Detail, privateRoot)
+			}
+		case "setup":
+			if check.State == "ready" && snapshot.Deployment.Mode == rootletinstance.SetupManaged {
+				check.Detail = "Managed setup is complete. The provider artifact is locked and verified."
 			} else {
 				check.Detail = sanitizedPublicText(check.Detail, privateRoot)
 			}
@@ -544,27 +705,79 @@ func sanitizedDiagnosticPath(value string) string {
 }
 
 func startAPIError(err error, preparationError string) error {
-	switch {
-	case errors.Is(err, minecraft.ErrEULANotAccepted):
+	if errors.Is(err, minecraft.ErrEULANotAccepted) {
 		return huma.Error409Conflict("Accept the Minecraft EULA before starting the server.")
-	case errors.Is(err, minecraft.ErrOperationInProgress):
-		return huma.Error409Conflict("Another instance operation is already in progress.")
-	case preparationError != "":
-		return huma.Error409Conflict(preparationError)
-	default:
-		return huma.Error409Conflict("The server could not be started. Review instance readiness and Rootlet logs.")
 	}
+	return lifecycleAPIError(err, preparationError, "The server could not be started.")
 }
 
 func prepareAPIError(err error, preparationError string) error {
-	switch {
-	case errors.Is(err, minecraft.ErrOperationInProgress):
-		return huma.Error409Conflict("Another instance operation is already in progress.")
-	case preparationError != "":
-		return huma.Error409Conflict(preparationError)
-	default:
-		return huma.Error409Conflict("The instance could not be prepared. Review instance readiness and Rootlet logs.")
+	return lifecycleAPIError(err, preparationError, "The instance could not be prepared.")
+}
+
+func lifecycleAPIError(err error, preparationError, internalMessage string) error {
+	var javaExternal *runtimejava.ExternalError
+	var javaIntegrity *runtimejava.IntegrityError
+	if errors.Is(err, managedprovider.ErrExternal) || errors.Is(err, managedprovider.ErrPolicy) || errors.Is(err, managedprovider.ErrIntegrity) || errors.As(err, &javaExternal) || errors.As(err, &javaIntegrity) {
+		detail := "A required provider resource was unavailable or failed trust verification."
+		if preparationError != "" {
+			detail = sanitizedPublicText(preparationError)
+		}
+		return huma.Error502BadGateway(detail)
 	}
+	var javaValidation *runtimejava.ValidationError
+	var invalidDocument *instanceconfig.InvalidDocumentError
+	var unsupportedVersion *instanceconfig.UnsupportedVersionError
+	if errors.Is(err, minecraft.ErrOperationInProgress) || errors.Is(err, minecraft.ErrUnsupportedCapability) || errors.Is(err, minecraft.ErrSetupIncomplete) ||
+		errors.Is(err, instanceconfig.ErrNotFound) || errors.Is(err, instanceconfig.ErrConflict) || errors.Is(err, instanceconfig.ErrResetRequired) ||
+		errors.Is(err, managedprovider.ErrConflict) || errors.Is(err, runtimejava.ErrInstallLocked) || errors.Is(err, runtimejava.ErrManagedSlotConflict) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &javaValidation) || errors.As(err, &invalidDocument) || errors.As(err, &unsupportedVersion) {
+		detail := "The instance lifecycle request conflicts with its current state or capabilities."
+		if preparationError != "" {
+			detail = sanitizedPublicText(preparationError)
+		}
+		return huma.Error409Conflict(detail)
+	}
+	return huma.Error500InternalServerError(internalMessage + " Review Rootlet logs for details.")
+}
+
+func settingsAPIError(err error) error {
+	if errors.Is(err, rootsettings.ErrConflict) {
+		return huma.Error409Conflict("Rootlet settings changed. Refresh them and retry the update.")
+	}
+	var validationErr *rootsettings.ValidationError
+	if errors.As(err, &validationErr) {
+		return huma.Error400BadRequest("Rootlet settings request is invalid.")
+	}
+	return huma.Error500InternalServerError("Rootlet settings could not be saved.")
+}
+
+func serverSettingsAPIError(err error, action string) error {
+	if errors.Is(err, minecraft.ErrServerPropertiesNotFound) {
+		return huma.Error409Conflict("Server settings are unavailable until server.properties exists.")
+	}
+	if errors.Is(err, minecraft.ErrServerSettingsConflict) {
+		return huma.Error409Conflict("Server settings changed. Refresh them and retry the update.")
+	}
+	var validationErr *minecraft.ServerSettingsValidationError
+	if errors.As(err, &validationErr) {
+		return huma.Error400BadRequest("Server settings request is invalid.")
+	}
+	if action == "read" {
+		return huma.Error500InternalServerError("Server settings could not be read.")
+	}
+	return huma.Error500InternalServerError("Server settings could not be saved.")
+}
+
+func stopAPIError(err error) error {
+	if errors.Is(err, minecraft.ErrOperationInProgress) {
+		return huma.Error409Conflict("Another instance operation is already in progress.")
+	}
+	return huma.Error409Conflict("The server could not be stopped. Review its runtime state and Rootlet logs.")
+}
+
+func commandAPIError(error) error {
+	return huma.Error409Conflict("The command could not be sent. Review the server runtime state and Rootlet logs.")
 }
 
 func requestState(exists bool, revision *string, field string) (instanceconfig.State, error) {
@@ -581,56 +794,69 @@ func requestState(exists bool, revision *string, field string) (instanceconfig.S
 }
 
 func instanceConfigurationAPIError(err error, action string) error {
-	if errors.Is(err, minecraft.ErrInstanceConfigurationLocked) || errors.Is(err, instanceconfig.ErrConflict) || errors.Is(err, instanceconfig.ErrResetRequired) {
-		return huma.Error409Conflict(err.Error())
+	if errors.Is(err, minecraft.ErrInstanceConfigurationLocked) {
+		return huma.Error409Conflict("Instance configuration cannot be changed while an instance operation is active.")
+	}
+	if errors.Is(err, instanceconfig.ErrConflict) {
+		return huma.Error409Conflict("Instance configuration changed. Refresh it and retry the update.")
+	}
+	if errors.Is(err, instanceconfig.ErrResetRequired) {
+		return huma.Error409Conflict("Instance configuration requires an explicit reset before it can be changed.")
 	}
 	var invalid *instanceconfig.InvalidDocumentError
 	if errors.As(err, &invalid) {
 		if invalid.Revision != "" {
-			return huma.Error409Conflict(err.Error())
+			return huma.Error409Conflict("Stored instance configuration is invalid. Repair or reset it before editing.")
 		}
-		return huma.Error400BadRequest(err.Error())
+		return huma.Error400BadRequest("Instance configuration is invalid.")
 	}
 	var unsupported *instanceconfig.UnsupportedVersionError
 	if errors.As(err, &unsupported) {
-		return huma.Error409Conflict(err.Error())
+		return huma.Error409Conflict("Stored instance configuration uses an unsupported format version.")
 	}
 	var pathErr *instanceconfig.PathError
 	if errors.As(err, &pathErr) {
 		return huma.Error500InternalServerError(action)
 	}
-	return huma.Error400BadRequest(err.Error())
+	return huma.Error400BadRequest("Instance configuration request is invalid.")
 }
 
 func instanceReadAPIError(err error, action string) error {
 	if errors.Is(err, instanceconfig.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return huma.Error409Conflict(err.Error())
+		return huma.Error409Conflict("Instance configuration is not initialized.")
 	}
 	var invalid *instanceconfig.InvalidDocumentError
 	var unsupported *instanceconfig.UnsupportedVersionError
 	if errors.As(err, &invalid) || errors.As(err, &unsupported) {
-		return huma.Error409Conflict(err.Error())
+		return huma.Error409Conflict("Stored instance configuration is invalid or unsupported.")
 	}
 	var pathErr *instanceconfig.PathError
 	if errors.As(err, &pathErr) {
 		return huma.Error500InternalServerError(action)
 	}
-	return huma.Error400BadRequest(err.Error())
+	return huma.Error500InternalServerError(action)
 }
 
 func instanceMutationAPIError(err error, action string) error {
-	if errors.Is(err, minecraft.ErrInstanceConfigurationLocked) || errors.Is(err, instanceconfig.ErrConflict) ||
-		errors.Is(err, instanceconfig.ErrDestinationConflict) || errors.Is(err, instanceconfig.ErrAlreadyInitialized) ||
-		errors.Is(err, instanceconfig.ErrResetRequired) {
-		return huma.Error409Conflict(err.Error())
+	if errors.Is(err, minecraft.ErrInstanceConfigurationLocked) {
+		return huma.Error409Conflict("Instance configuration cannot be changed while an instance operation is active.")
+	}
+	if errors.Is(err, instanceconfig.ErrConflict) || errors.Is(err, instanceconfig.ErrDestinationConflict) {
+		return huma.Error409Conflict("Instance state changed. Refresh it and retry the operation.")
+	}
+	if errors.Is(err, instanceconfig.ErrAlreadyInitialized) {
+		return huma.Error409Conflict("The instance is already initialized.")
+	}
+	if errors.Is(err, instanceconfig.ErrResetRequired) {
+		return huma.Error409Conflict("The existing instance configuration must be reset before this operation.")
 	}
 	if errors.Is(err, instanceconfig.ErrInvalidManifest) || errors.Is(err, instanceconfig.ErrExportConfirmation) {
-		return huma.Error400BadRequest(err.Error())
+		return huma.Error400BadRequest("The instance operation request is invalid or missing confirmation.")
 	}
 	var invalid *instanceconfig.InvalidDocumentError
 	var unsupported *instanceconfig.UnsupportedVersionError
 	if errors.As(err, &invalid) || errors.As(err, &unsupported) {
-		return huma.Error409Conflict(err.Error())
+		return huma.Error409Conflict("Stored instance configuration is invalid or unsupported.")
 	}
 	var pathErr *instanceconfig.PathError
 	if errors.As(err, &pathErr) {
@@ -642,7 +868,7 @@ func instanceMutationAPIError(err error, action string) error {
 func javaAPIError(err error, action string) error {
 	var validationErr *runtimejava.ValidationError
 	if errors.As(err, &validationErr) {
-		return huma.Error400BadRequest(validationErr.Error())
+		return huma.Error400BadRequest("Java runtime request is invalid.")
 	}
 	if errors.Is(err, runtimejava.ErrInstallLocked) {
 		return huma.Error409Conflict("another Java runtime installation is already in progress")

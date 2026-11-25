@@ -291,6 +291,55 @@ func TestStopPoliciesTerminateAndKillOwnedProcessGroups(t *testing.T) {
 	}
 }
 
+func TestRepeatedStopSchedulesOneEscalation(t *testing.T) {
+	if os.PathSeparator == '\\' {
+		t.Skip("test helper uses a POSIX shell")
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(root, "bin", "server")
+	mustWrite(t, executable, "#!/bin/sh\ntrap '' TERM\ntouch ready\nwhile :; do sleep 1; done\n")
+	if err := os.Chmod(executable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	definition := localExecDefinition("bin/server", "unused")
+	definition.Process.Stop = rootletinstance.StopPolicy{Method: "terminate", TimeoutSeconds: intPointer(1)}
+	saveLocalDefinition(t, root, definition, rootletinstance.LocalState{})
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(root, "ready")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ready")); err != nil {
+		t.Fatalf("server did not become ready: %v", err)
+	}
+	if err := manager.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Stop(context.Background()); err == nil || !strings.Contains(err.Error(), "stop") {
+		t.Fatalf("repeated Stop() error = %v, want stop in progress", err)
+	}
+	waitForOffline(t, manager)
+	logs := strings.Join(manager.Logs(0).Lines, "\n")
+	if count := strings.Count(logs, "Graceful process termination requested"); count != 1 {
+		t.Fatalf("graceful stop count = %d; logs:\n%s", count, logs)
+	}
+	if count := strings.Count(logs, "Graceful stop timed out; terminating the server process"); count != 1 {
+		t.Fatalf("forced escalation count = %d; logs:\n%s", count, logs)
+	}
+}
+
 func TestMinecraftCapabilitiesComeFromKindNotJavaFamily(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
@@ -352,6 +401,12 @@ func TestStartAndConfigurationMutationShareManagerGate(t *testing.T) {
 	close(provider.release)
 	if err := <-startDone; err == nil || !strings.Contains(err.Error(), "start server") {
 		t.Fatalf("Start() error = %v, want missing executable failure", err)
+	}
+	if snapshot := manager.Runtime(); snapshot.Status != "offline" || snapshot.PID != 0 {
+		t.Fatalf("failed spawn retained process ownership: %#v", snapshot)
+	}
+	if err := manager.Stop(context.Background()); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("Stop() after failed spawn error = %v, want no ownership", err)
 	}
 	select {
 	case err := <-updateDone:
@@ -491,6 +546,34 @@ func TestResolveManagedNeoForgeSelectsHostArgfile(t *testing.T) {
 		if resolved.Target != test.target || !slices.Contains(resolved.Spec.Args, want) {
 			t.Fatalf("resolve %s = target %q, args %#v; want %q", test.goos, resolved.Target, resolved.Spec.Args, want)
 		}
+	}
+}
+
+func TestResolveManagedBundledLaunchRejectsJavaBelowDeclaredMinimum(t *testing.T) {
+	root := t.TempDir()
+	jar := "server.jar"
+	mustWrite(t, filepath.Join(root, jar), "server")
+	minimum := 21
+	definition := rootletinstance.Definition{
+		Kind:      rootletinstance.KindMinecraftJava,
+		Minecraft: &rootletinstance.MinecraftMetadata{Version: "1.21.1", Platform: "fabric", PlatformVersion: stringPointerIfSet("0.16.9")},
+		Setup:     rootletinstance.Setup{Mode: rootletinstance.SetupManaged, Managed: &rootletinstance.ManagedSetup{}},
+		Process: rootletinstance.Process{Family: rootletinstance.FamilyJava, Java: &rootletinstance.JavaProcess{
+			MinimumVersion: &minimum, JVMArgs: []string{}, Args: []string{},
+		}},
+	}
+	local := rootletinstance.LocalState{
+		Java: &rootletinstance.JavaLocalState{Runtime: "system:old"},
+		Setup: rootletinstance.LocalSetup{Mode: rootletinstance.SetupManaged, Managed: &rootletinstance.ManagedLocalState{
+			InstallerInput: rootletinstance.InstallerInput{Source: "bundled"}, Completed: true,
+			GeneratedLaunch: &rootletinstance.GeneratedLaunch{Mode: rootletinstance.JavaModeJar, Jar: &jar},
+		}},
+	}
+	provider := &staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:old", Source: runtimejava.SourceSystem, Executable: "/java", Major: 17, Valid: true,
+	}}}}
+	if _, err := resolveInstanceDefinitionWithInventoryForOS(context.Background(), root, definition, local, "linux", provider); err == nil || !strings.Contains(err.Error(), "managed launch requires Java 21") {
+		t.Fatalf("below-minimum managed launch error = %v", err)
 	}
 }
 

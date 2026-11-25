@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestVerifiedStagingExecutesOriginalBytesAfterSourceReplaceAndSymlinkSwap(t *testing.T) {
@@ -83,6 +86,14 @@ func TestVerifiedStagingRejectsChangedDigestAndEscape(t *testing.T) {
 	if _, err := stageVerifiedSetupInput(context.Background(), root, "linked.sh", digest); err == nil || !strings.Contains(err.Error(), "final symlink") {
 		t.Fatalf("final symlink error = %v", err)
 	}
+	shared := filepath.Join(t.TempDir(), "shared.sh")
+	mustWrite(t, shared, "shared")
+	if err := os.Link(shared, filepath.Join(root, "hardlinked.sh")); err == nil {
+		digest = fmt.Sprintf("%x", sha256.Sum256([]byte("shared")))
+		if _, err := stageVerifiedSetupInput(context.Background(), root, "hardlinked.sh", digest); err == nil || !strings.Contains(err.Error(), "hard links") {
+			t.Fatalf("hardlink error = %v", err)
+		}
+	}
 }
 
 func TestVerifiedStagingHonorsPreCancelledContext(t *testing.T) {
@@ -92,5 +103,44 @@ func TestVerifiedStagingHonorsPreCancelledContext(t *testing.T) {
 	cancel()
 	if _, err := stageVerifiedSetupInput(ctx, root, "setup.sh", strings.Repeat("0", 64)); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stage error = %v", err)
+	}
+}
+
+func TestSuccessfulPreparationReapsDaemonizedDescendant(t *testing.T) {
+	root := t.TempDir()
+	script := filepath.Join(root, "installer.sh")
+	mustWrite(t, script, "#!/bin/sh\nsleep 300 </dev/null >/dev/null 2>&1 &\nprintf '%s\\n' $! > child.pid\nexit 0\n")
+	if err := os.Chmod(script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPreparationCommand(context.Background(), script, nil, root, nil); err != nil {
+		t.Fatal(err)
+	}
+	child, err := strconv.Atoi(strings.TrimSpace(readTestFile(t, filepath.Join(root, "child.pid"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = syscall.Kill(child, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("successful installer descendant %d survived ownership cleanup: %v", child, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestArgfileFinalStagingRejectsOversizedSource(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "unix_args.txt")
+	mustWrite(t, path, "x")
+	if err := os.Truncate(path, (8<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stageFinalTarget(context.Background(), root, "unix_args.txt", nil); err == nil || !strings.Contains(err.Error(), "staging limit") {
+		t.Fatalf("oversized argfile staging error = %v", err)
 	}
 }

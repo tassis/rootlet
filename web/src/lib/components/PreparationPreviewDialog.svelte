@@ -22,13 +22,14 @@
   const failed = $derived(instance.deployment.state === 'failed');
   const javaLaunch = $derived(instance.driver.id === 'minecraft-java' || ['managed', 'jar', 'argfile'].includes(instance.launch.type || ''));
   const game = $derived(instance.deployment.version ? `Minecraft ${instance.deployment.version}` : instance.driver.label || 'Instance');
-  const platform = $derived(instance.deployment.platform || instance.driver.id || 'Custom');
+  const platform = $derived(platformLabel(instance.deployment.platform || instance.driver.id || 'custom'));
   const memory = $derived(instance.launch.initialMemory || instance.launch.maximumMemory
     ? `${instance.launch.initialMemory || 'Default'} → ${instance.launch.maximumMemory || 'Default'}`
     : 'Runtime default');
   const javaVersion = $derived(instance.launch.javaVersion ? `Java ${instance.launch.javaVersion}` : 'Resolved during preparation');
   const progress = $derived(runtime.preparation);
   const progressPercent = $derived(progress?.percent ?? 0);
+  const indeterminateProgress = $derived(busy && (!progress || progressPercent <= 0));
   const planBlocked = $derived(instance.preparationPlan.some((step) => step.decision === 'blocked'));
   const visiblePlan = $derived.by((): Array<PreparationPlanStep | PreparationStep> => {
     if (progress && runtime.status === 'preparing') return progress.steps;
@@ -55,6 +56,13 @@
     return /\s|["']/.test(value) ? JSON.stringify(value) : value;
   }
 
+  function platformLabel(value: string) {
+    if (value === 'neoforge') return 'NeoForge';
+    if (value === 'minecraft-java') return 'Minecraft Java';
+    if (value === 'generic-server') return 'Generic server';
+    return value[0].toUpperCase() + value.slice(1);
+  }
+
   function commandPreview() {
     if (!javaLaunch) {
       const target = instance.launch.type === 'script' ? '<platform script>' : '<executable>';
@@ -65,7 +73,7 @@
     if (instance.launch.initialMemory) command.push(`-Xms${instance.launch.initialMemory}`);
     if (instance.launch.maximumMemory) command.push(`-Xmx${instance.launch.maximumMemory}`);
     if (instance.deployment.mode === 'managed' || instance.launch.type === 'managed') {
-      command.push('-jar', '<managed server.jar>');
+      command.push('<managed launch target>');
     } else if (instance.launch.type === 'jar') {
       command.push('-jar', '<server.jar>');
     } else {
@@ -123,9 +131,9 @@
     <div class="body">
       {#if busy || completed || (failed && progress?.state === 'failed')}
         <section class="progress" aria-live="polite">
-          <div><RefreshCw size={16} class={busy ? 'spin' : undefined} /><strong>{currentAction}</strong><b>{progressPercent}%</b></div>
-          <div class="progress-track" role="progressbar" aria-label="Instance preparation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progressPercent} aria-valuetext={`${progressPercent}% — ${currentAction}`}>
-            <span style:--progress={`${progressPercent}%`}></span>
+          <div><RefreshCw size={16} class={busy ? 'spin' : undefined} /><strong>{currentAction}</strong><b>{indeterminateProgress ? 'IN PROGRESS' : `${progressPercent}%`}</b></div>
+          <div class={['progress-track', { indeterminate: indeterminateProgress }]} role="progressbar" aria-label="Instance preparation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={indeterminateProgress ? undefined : progressPercent} aria-valuetext={indeterminateProgress ? `${currentAction} — progress is not yet measurable` : `${progressPercent}% — ${currentAction}`}>
+            <span style:--progress={indeterminateProgress ? undefined : `${progressPercent}%`}></span>
           </div>
           <p>This percentage comes from completed backend operations and measured transfer bytes. It may stay at one value during verification, extraction, or installer work.</p>
         </section>
@@ -198,20 +206,22 @@
   .body { min-height: 0; display: grid; gap: 12px; padding: 18px 22px; overflow-y: auto; }
   .message { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border-radius: 8px; } .message.error { color: var(--danger); background: #c9827014; }
   .identity { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
-  .identity > div:nth-child(2) { min-width: 0; display: grid; gap: 3px; } .identity strong { font-size: .9rem; } .identity small { color: var(--muted); font-size: .72rem; text-transform: capitalize; } .identity .mode { padding: 5px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); text-transform: uppercase; }
+  .identity > div:nth-child(2) { min-width: 0; display: grid; gap: 3px; } .identity strong { font-size: .9rem; } .identity small { color: var(--muted); font-size: .72rem; } .identity .mode { padding: 5px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); text-transform: uppercase; }
   .facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: var(--line); }
   .facts > div { min-width: 0; padding: 11px; background: var(--surface-soft); } .facts dt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .62rem; letter-spacing: .06em; text-transform: uppercase; } .facts dd { margin: 5px 0 0; overflow: hidden; font-size: .76rem; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
   .command-review, .plan, .progress { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
   .command-review code { padding: 10px; overflow-wrap: anywhere; border-radius: 7px; background: #080b0f; color: #a8b8c7; font: .7rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .command-review p, .progress p { margin: 0; color: var(--muted); font-size: .7rem; line-height: 1.5; }
   .plan-step { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: flex-start; gap: 9px; color: var(--accent); } .plan-step.active { color: var(--accent); } .plan-step.muted { color: var(--muted); } .plan-step.blocked { color: var(--danger); } .plan p { margin: 0; display: grid; gap: 2px; } .plan strong { color: var(--text); font-size: .73rem; } .plan small { color: var(--muted); font-size: .68rem; line-height: 1.4; } .plan em { padding: 2px 5px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .54rem; font-style: normal; font-weight: 800; letter-spacing: .06em; white-space: nowrap; }
-  .progress { position: sticky; top: 0; z-index: 2; border-color: #88a9c633; background: var(--surface-raised); box-shadow: 0 8px 18px #06080dbf; } .progress > div:first-child { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: .76rem; } .progress > div:first-child b { margin-left: auto; font-variant-numeric: tabular-nums; } .progress-track { height: 7px; overflow: hidden; border-radius: 999px; background: #0b0e12; } .progress-track span { display: block; width: var(--progress); height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s ease-out; }
+  .progress { position: sticky; top: 0; z-index: 2; border-color: #88a9c633; background: var(--surface-raised); box-shadow: 0 8px 18px #06080dbf; } .progress > div:first-child { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: .76rem; } .progress > div:first-child b { margin-left: auto; font-variant-numeric: tabular-nums; } .progress-track { position: relative; height: 7px; overflow: hidden; border-radius: 999px; background: #0b0e12; } .progress-track span { display: block; width: var(--progress); height: 100%; border-radius: inherit; background: var(--accent); transition: width .2s ease-out; } .progress-track.indeterminate span { position: absolute; width: 38%; animation: indeterminate 1.15s ease-in-out infinite; }
   footer { display: flex; justify-content: flex-end; gap: 8px; padding: 15px 22px; border-top: 1px solid var(--line); } button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 9px 13px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--surface-raised); cursor: pointer; font-weight: 750; } button.primary { border-color: transparent; color: #18232d; background: var(--accent); } button.secondary { border-color: transparent; color: var(--muted); background: transparent; } button:disabled { opacity: .45; cursor: not-allowed; }
   dialog :global(.spin) { animation: spin .9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes indeterminate { from { transform: translateX(-110%); } to { transform: translateX(285%); } }
   @media (prefers-reduced-motion: reduce) {
     dialog :global(.spin) { animation: none; }
     .progress-track span { transition: none; }
+    .progress-track.indeterminate span { width: 100%; animation: none; opacity: .65; }
   }
   @media (max-width: 600px) { header, .body { padding-left: 16px; padding-right: 16px; } .facts { grid-template-columns: 1fr; } .identity { grid-template-columns: auto 1fr; } .identity .mode { grid-column: 1 / -1; justify-self: start; } footer { padding: 13px 16px; } footer button { flex: 1; } }
 </style>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	rootletinstance "github.com/tassis/rootlet/internal/instance"
 	"github.com/tassis/rootlet/internal/instanceconfig"
 	runtimejava "github.com/tassis/rootlet/internal/java"
@@ -230,6 +232,10 @@ func TestInstanceBootstrapUploadIsUninitializedOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	invalid := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"source": "replacement", "content": testExternalManifest("invalid")})
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid bootstrap source = %d/%s", invalid.Code, invalid.Body.String())
+	}
 	first := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"content": testExternalManifest("uploaded")})
 	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"state":"valid"`) {
 		t.Fatalf("bootstrap = %d/%s", first.Code, first.Body.String())
@@ -282,11 +288,18 @@ args=["nogui"]
 		t.Fatalf("guided bootstrap Java runtime = %#v, want selected existing runtime", configuration.Local)
 	}
 	configuration.Definition.Process.Java.JVMArgs = []string{"-Drootlet.test=true"}
-	updated := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", minecraft.ConfigurationUpdate{
-		ExpectedExists: true, Revision: configuration.Revision, Definition: *configuration.Definition, Local: *configuration.Local,
-	})
+	updated := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", publicConfigurationUpdate(configuration))
 	if updated.Code != http.StatusOK {
 		t.Fatalf("managed configuration round trip = %d/%s", updated.Code, updated.Body.String())
+	}
+	var updatedConfiguration minecraft.ConfigurationSnapshot
+	if err := json.Unmarshal(updated.Body.Bytes(), &updatedConfiguration); err != nil {
+		t.Fatal(err)
+	}
+	updatedConfiguration.Definition.Minecraft.Version = "1.21.4"
+	identityChange := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", publicConfigurationUpdate(updatedConfiguration))
+	if identityChange.Code != http.StatusConflict || !strings.Contains(identityChange.Body.String(), "requires an explicit reset") {
+		t.Fatalf("incomplete managed identity PUT = %d/%s", identityChange.Code, identityChange.Body.String())
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil))
@@ -302,12 +315,13 @@ args=["nogui"]
 func TestInstanceAPISanitizersRemoveHostAndManagedAuthorityDetails(t *testing.T) {
 	snapshot := minecraft.InstanceSnapshot{
 		Root: "/private/instance", Configuration: minecraft.InstanceConfigurationStatus{Path: "/private/instance/.rootlet/instance.json"},
+		Deployment: minecraft.DeploymentSummary{Mode: rootletinstance.SetupManaged, Artifact: &minecraft.DeploymentArtifactSummary{ID: "provider:https://secret.invalid/artifact", Algorithm: "sha256", Digest: "artifact-secret"}, PreparationError: "failed /private/staging/file from https://secret.invalid"},
 		Launch: minecraft.LaunchSummary{
 			Java: "/private/java", Target: ".rootlet/cache/setup/sha1-secret", ResolvedCommand: []string{"/private/java", "-jar", "/private/server.jar"}, Error: "failed at /private/staging/file from https://secret.invalid", Warnings: []string{"warning C:\\secret\\java.exe"},
 			JVMArgs:    []string{"-Ddir=/home/alice/My Server", `-Dpath=C:\Program Files\Java`, "-Ddata=/home/使用者/秘密", "--token=supersecret"},
 			ServerArgs: []string{"--url=https://secret.invalid/artifact", "--cache=.rootlet/cache/setup/secret", "nogui"},
 		},
-		Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "blocked", Detail: "failed /private/cache/file"}},
+		Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "blocked", Detail: "failed /private/cache/file"}, {ID: "setup", State: "ready", Detail: "provider:https://secret.invalid/artifact is locked with artifact-secret"}},
 	}
 	snapshot.Configuration.Diagnostics = []rootletinstance.Diagnostic{{Path: "/private/instance/.rootlet/instance.json", Message: "bad https://secret.invalid at /private/cache"}}
 	sanitized := sanitizedInstance(snapshot)
@@ -317,6 +331,9 @@ func TestInstanceAPISanitizersRemoveHostAndManagedAuthorityDetails(t *testing.T)
 	}
 	if sanitized.Launch.ServerArgs[len(sanitized.Launch.ServerArgs)-1] != "nogui" {
 		t.Fatalf("sanitized instance removed safe argument: %#v", sanitized.Launch.ServerArgs)
+	}
+	if sanitized.Deployment.Artifact != nil || sanitized.Readiness[1].Detail != "Managed setup is complete. The provider artifact is locked and verified." {
+		t.Fatalf("sanitized instance exposed provider authority: %#v / %#v", sanitized.Deployment.Artifact, sanitized.Readiness[1])
 	}
 	pending := sanitizedInstance(minecraft.InstanceSnapshot{Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "pending", Detail: "private generated target"}}})
 	if detail := pending.Readiness[0].Detail; detail != "The managed launch command will be generated during preparation." {
@@ -341,6 +358,58 @@ func TestInstanceAPISanitizersRemoveHostAndManagedAuthorityDetails(t *testing.T)
 	}
 	if err := startAPIError(errors.New("https://secret.invalid /private/cache"), "Vanilla server preparation failed. Check the Rootlet logs and retry Start."); strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
 		t.Fatalf("start API error leaked internals: %v", err)
+	}
+	if err := startAPIError(errors.New("failed"), "failed at /private/cache from https://secret.invalid"); strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
+		t.Fatalf("preparation API error leaked internals: %v", err)
+	}
+	for _, err := range []error{
+		instanceConfigurationAPIError(fmt.Errorf("%w: /private/cache", instanceconfig.ErrConflict), "save instance configuration"),
+		instanceMutationAPIError(fmt.Errorf("%w: https://secret.invalid", instanceconfig.ErrResetRequired), "bootstrap instance"),
+		instanceReadAPIError(fmt.Errorf("%w: /private/instance.json", instanceconfig.ErrNotFound), "preview instance export"),
+		settingsAPIError(fmt.Errorf("%w: /private/settings.json", rootsettings.ErrConflict)),
+		settingsAPIError(errors.New("https://secret.invalid/private/settings.json")),
+		serverSettingsAPIError(&minecraft.ServerSettingsValidationError{Message: "invalid /private/server.properties"}, "save"),
+		serverSettingsAPIError(errors.New("https://secret.invalid/private/server.properties"), "read"),
+		stopAPIError(&minecraft.OperationInProgressError{Operation: "/private/stop"}),
+		commandAPIError(errors.New("command failed at https://secret.invalid/private/socket")),
+		javaAPIError(&runtimejava.ValidationError{Message: "invalid /private/java"}, "install Java runtime"),
+	} {
+		if strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
+			t.Fatalf("instance API error leaked internals: %v", err)
+		}
+	}
+}
+
+func TestLifecycleAPIErrorCategoriesAreStableAndSanitized(t *testing.T) {
+	secret := "https://token@example.test/private /private/cache"
+	for _, test := range []struct {
+		name        string
+		err         error
+		preparation string
+		status      int
+		detail      string
+	}{
+		{name: "operation", err: &minecraft.OperationInProgressError{Operation: secret}, status: http.StatusConflict, detail: "current state or capabilities"},
+		{name: "unsupported", err: &minecraft.UnsupportedCapabilityError{Capability: secret}, status: http.StatusConflict, detail: "current state or capabilities"},
+		{name: "provider network", err: &managedprovider.ExternalError{Operation: "download", Err: errors.New(secret)}, preparation: "download failed from " + secret, status: http.StatusBadGateway, detail: "[provider URL]"},
+		{name: "provider policy", err: &managedprovider.PolicyError{Message: secret}, status: http.StatusBadGateway, detail: "provider resource"},
+		{name: "java provider", err: &runtimejava.ExternalError{Op: "download", Err: errors.New(secret)}, status: http.StatusBadGateway, detail: "provider resource"},
+		{name: "unknown", err: errors.New(secret), preparation: secret, status: http.StatusInternalServerError, detail: "Review Rootlet logs"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mapped := prepareAPIError(test.err, test.preparation)
+			statusErr, ok := mapped.(huma.StatusError)
+			if !ok || statusErr.GetStatus() != test.status || !strings.Contains(mapped.Error(), test.detail) {
+				t.Fatalf("mapped error = %T/%v, want status %d containing %q", mapped, mapped, test.status, test.detail)
+			}
+			if strings.Contains(mapped.Error(), "token@example.test") || strings.Contains(mapped.Error(), "/private") {
+				t.Fatalf("mapped error leaked private details: %v", mapped)
+			}
+		})
+	}
+	readError := instanceReadAPIError(errors.New(secret), "preview instance export")
+	if statusErr, ok := readError.(huma.StatusError); !ok || statusErr.GetStatus() != http.StatusInternalServerError {
+		t.Fatalf("unknown read error = %T/%v", readError, readError)
 	}
 }
 
@@ -454,16 +523,222 @@ func TestOpenAPIExposesBootstrapConfigurationExportAndNoReimport(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
 	body := response.Body.String()
-	for _, path := range []string{"/api/v1/instance/configuration", "/api/v1/instance/bootstrap", "/api/v1/instance/export", "/api/v1/instance/prepare", "/api/v1/minecraft/versions"} {
-		if !strings.Contains(body, path) {
+	var document struct {
+		Paths      map[string]map[string]json.RawMessage `json:"paths"`
+		Components struct {
+			Schemas map[string]json.RawMessage `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &document); err != nil {
+		t.Fatal(err)
+	}
+	for path, methods := range map[string][]string{
+		"/api/v1/instance/configuration": {http.MethodGet, http.MethodPut},
+		"/api/v1/instance/bootstrap":     {http.MethodPost},
+		"/api/v1/instance/export":        {http.MethodGet, http.MethodPost},
+		"/api/v1/instance/prepare":       {http.MethodPost},
+		"/api/v1/minecraft/versions":     {http.MethodGet},
+	} {
+		pathItem, exists := document.Paths[path]
+		if !exists {
 			t.Fatalf("OpenAPI missing %s", path)
 		}
+		for _, method := range methods {
+			if _, exists := pathItem[strings.ToLower(method)]; !exists {
+				t.Fatalf("OpenAPI missing %s %s", method, path)
+			}
+		}
 	}
-	for _, removed := range []string{"/api/v1/instance/import/preview", "/api/v1/instance/import/confirm", "confirmReplace", "preservation"} {
+	assertOpenAPIDiscriminatedUnion(t, document.Components.Schemas, "Setup", "mode", map[string][]string{
+		rootletinstance.SetupManaged: {"managed"}, rootletinstance.SetupHook: {"hook"}, rootletinstance.SetupExternal: {"external"},
+	})
+	assertOpenAPIDiscriminatedUnion(t, document.Components.Schemas, "LocalSetup", "mode", map[string][]string{
+		rootletinstance.SetupManaged: {"managed"}, rootletinstance.SetupHook: {"hook"}, rootletinstance.SetupExternal: {"external"},
+	})
+	localSetup := decodeOpenAPISchema(t, document.Components.Schemas, "LocalSetup")
+	for _, value := range localSetup["oneOf"].([]any) {
+		variant := value.(map[string]any)
+		properties := variant["properties"].(map[string]any)
+		for _, field := range []string{"managed", "hook", "external"} {
+			if marker, exists := properties[field].(map[string]any); exists && marker["additionalProperties"] != false {
+				t.Fatalf("LocalSetup %s marker exposes private fields: %#v", field, marker)
+			}
+		}
+	}
+	assertOpenAPIDiscriminatedUnion(t, document.Components.Schemas, "Process", "family", map[string][]string{
+		rootletinstance.FamilyJava: {"java", "stop"}, rootletinstance.FamilyScript: {"script", "stop"}, rootletinstance.FamilyExec: {"exec", "stop"},
+	})
+	assertOpenAPIDiscriminatedUnion(t, document.Components.Schemas, "StopPolicy", "method", map[string][]string{
+		"stdin": {"command", "timeoutSeconds"}, "terminate": {"timeoutSeconds"}, "kill": {},
+	})
+	stopPolicy := decodeOpenAPISchema(t, document.Components.Schemas, "StopPolicy")
+	stopVariants := stopPolicy["oneOf"].([]any)
+	stdinStop := findOpenAPIVariant(t, stopVariants, "method", "stdin")
+	terminateStop := findOpenAPIVariant(t, stopVariants, "method", "terminate")
+	killStop := findOpenAPIVariant(t, stopVariants, "method", "kill")
+	assertOpenAPIRequiredExactly(t, stdinStop, "method", "command", "timeoutSeconds")
+	assertOpenAPIRequiredExactly(t, terminateStop, "method", "command", "timeoutSeconds")
+	assertOpenAPIRequiredExactly(t, killStop, "method", "command", "timeoutSeconds")
+	if openAPISchemaAllowsNull(stdinStop["properties"].(map[string]any)["command"].(map[string]any)) || !openAPISchemaIsNull(terminateStop["properties"].(map[string]any)["command"].(map[string]any)) || !openAPISchemaIsNull(killStop["properties"].(map[string]any)["timeoutSeconds"].(map[string]any)) {
+		t.Fatalf("StopPolicy nullability does not match stdin/terminate/kill contracts")
+	}
+	javaProcess := decodeOpenAPISchema(t, document.Components.Schemas, "JavaProcess")
+	javaVariants, ok := javaProcess["oneOf"].([]any)
+	if !ok || len(javaVariants) != 3 {
+		t.Fatalf("JavaProcess oneOf = %#v", javaProcess["oneOf"])
+	}
+	managedVariant := javaVariants[0].(map[string]any)
+	managedProperties := managedVariant["properties"].(map[string]any)
+	for _, forbidden := range []string{"mode", "jar", "unixArgsFile", "windowsArgsFile"} {
+		if _, exists := managedProperties[forbidden]; exists {
+			t.Fatalf("managed Java variant contains inactive field %s", forbidden)
+		}
+	}
+	minimumVersion := managedProperties["minimumVersion"].(map[string]any)
+	if !openAPISchemaAllowsNull(minimumVersion) {
+		t.Fatalf("Java minimumVersion is not nullable: %#v", minimumVersion)
+	}
+	jarVariant := javaVariants[1].(map[string]any)
+	argfileVariant := javaVariants[2].(map[string]any)
+	assertOpenAPIVariant(t, jarVariant, "mode", rootletinstance.JavaModeJar, []string{"jar", "unixArgsFile", "windowsArgsFile"})
+	assertOpenAPIVariant(t, argfileVariant, "mode", rootletinstance.JavaModeArgfile, []string{"jar", "unixArgsFile", "windowsArgsFile"})
+	jarProperties := jarVariant["properties"].(map[string]any)
+	argfileProperties := argfileVariant["properties"].(map[string]any)
+	if openAPISchemaAllowsNull(jarProperties["jar"].(map[string]any)) || !openAPISchemaIsNull(jarProperties["unixArgsFile"].(map[string]any)) || !openAPISchemaIsNull(argfileProperties["jar"].(map[string]any)) {
+		t.Fatalf("JavaProcess explicit target nullability is incorrect")
+	}
+	if alternatives, ok := argfileVariant["anyOf"].([]any); !ok || len(alternatives) != 2 {
+		t.Fatalf("argfile Java variant does not require a platform argfile: %#v", argfileVariant["anyOf"])
+	}
+	javaRuntime := decodeOpenAPISchema(t, document.Components.Schemas, "JavaRuntimeDescriptor")
+	javaRuntimeProperties := javaRuntime["properties"].(map[string]any)
+	for _, private := range []string{"executable", "error"} {
+		if _, exists := javaRuntimeProperties[private]; exists {
+			t.Fatalf("public Java runtime schema exposes %s", private)
+		}
+	}
+	for _, removed := range []string{"/api/v1/instance/import", "confirmReplace", "preservation", "reimport", "re-import", "preserveExisting"} {
 		if strings.Contains(body, removed) {
 			t.Fatalf("OpenAPI still contains %s", removed)
 		}
 	}
+}
+
+func decodeOpenAPISchema(t *testing.T, schemas map[string]json.RawMessage, name string) map[string]any {
+	t.Helper()
+	raw, exists := schemas[name]
+	if !exists {
+		t.Fatalf("OpenAPI missing schema %s", name)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("decode OpenAPI schema %s: %v", name, err)
+	}
+	return schema
+}
+
+func assertOpenAPIDiscriminatedUnion(t *testing.T, schemas map[string]json.RawMessage, name, discriminator string, variants map[string][]string) {
+	t.Helper()
+	schema := decodeOpenAPISchema(t, schemas, name)
+	discriminatorObject, ok := schema["discriminator"].(map[string]any)
+	if !ok || discriminatorObject["propertyName"] != discriminator {
+		t.Fatalf("%s discriminator = %#v", name, schema["discriminator"])
+	}
+	oneOf, ok := schema["oneOf"].([]any)
+	if !ok || len(oneOf) != len(variants) {
+		t.Fatalf("%s oneOf = %#v", name, schema["oneOf"])
+	}
+	found := map[string]bool{}
+	for _, value := range oneOf {
+		variant := value.(map[string]any)
+		properties := variant["properties"].(map[string]any)
+		discriminatorSchema := properties[discriminator].(map[string]any)
+		tag, _ := discriminatorSchema["const"].(string)
+		requiredFields, exists := variants[tag]
+		if !exists {
+			t.Fatalf("%s has unexpected %s const %q", name, discriminator, tag)
+		}
+		assertOpenAPIVariant(t, variant, discriminator, tag, requiredFields)
+		if variant["additionalProperties"] != false {
+			t.Fatalf("%s %s variant permits inactive fields", name, tag)
+		}
+		found[tag] = true
+	}
+	if len(found) != len(variants) {
+		t.Fatalf("%s variants = %#v, want %#v", name, found, variants)
+	}
+}
+
+func findOpenAPIVariant(t *testing.T, variants []any, discriminator, tag string) map[string]any {
+	t.Helper()
+	for _, value := range variants {
+		variant := value.(map[string]any)
+		properties := variant["properties"].(map[string]any)
+		if properties[discriminator].(map[string]any)["const"] == tag {
+			return variant
+		}
+	}
+	t.Fatalf("OpenAPI union missing %s=%s", discriminator, tag)
+	return nil
+}
+
+func assertOpenAPIRequiredExactly(t *testing.T, variant map[string]any, fields ...string) {
+	t.Helper()
+	required := variant["required"].([]any)
+	if len(required) != len(fields) {
+		t.Fatalf("required fields = %#v, want %#v", required, fields)
+	}
+	set := map[string]bool{}
+	for _, value := range required {
+		set[value.(string)] = true
+	}
+	for _, field := range fields {
+		if !set[field] {
+			t.Fatalf("required fields = %#v, missing %s", required, field)
+		}
+	}
+}
+
+func assertOpenAPIVariant(t *testing.T, variant map[string]any, discriminator, tag string, requiredFields []string) {
+	t.Helper()
+	properties := variant["properties"].(map[string]any)
+	discriminatorSchema := properties[discriminator].(map[string]any)
+	if discriminatorSchema["const"] != tag {
+		t.Fatalf("%s variant discriminator = %#v", tag, discriminatorSchema)
+	}
+	required := map[string]bool{}
+	for _, value := range variant["required"].([]any) {
+		required[value.(string)] = true
+	}
+	for _, field := range append([]string{discriminator}, requiredFields...) {
+		if !required[field] {
+			t.Fatalf("%s variant does not require %s: %#v", tag, field, variant["required"])
+		}
+	}
+}
+
+func openAPISchemaAllowsNull(schema map[string]any) bool {
+	if types, ok := schema["type"].([]any); ok {
+		for _, value := range types {
+			if value == "null" {
+				return true
+			}
+		}
+	}
+	for _, keyword := range []string{"anyOf", "oneOf"} {
+		if alternatives, ok := schema[keyword].([]any); ok {
+			for _, alternative := range alternatives {
+				if candidate, ok := alternative.(map[string]any); ok && candidate["type"] == "null" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func openAPISchemaIsNull(schema map[string]any) bool {
+	return schema["type"] == "null"
 }
 
 func TestMinecraftVersionsAPIUsesMojangCatalogAndSanitizesFailure(t *testing.T) {
@@ -687,7 +962,7 @@ func TestServerSettingsAPIRejectsEnabledRCONWithoutPassword(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "RCON password is required") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Server settings request is invalid.") {
 		t.Fatalf("PUT configuration status/body = %d/%s", response.Code, response.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(root, "server.properties")); !errors.Is(err, os.ErrNotExist) {
@@ -819,10 +1094,16 @@ func (f *fakeJavaRuntimeService) Install(context.Context, int) (runtimejava.Desc
 
 func TestJavaRuntimeAPIResponses(t *testing.T) {
 	service := &fakeJavaRuntimeService{
-		inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
-			ID: "managed:temurin-21", DisplayName: "Eclipse Temurin 21", Vendor: "Eclipse Adoptium", Version: "21.0.5+11", Major: 21,
-			Source: runtimejava.SourceManaged, Executable: "/managed/temurin-21/bin/java", Valid: true, Architecture: "amd64",
-		}}},
+		inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{
+			{
+				ID: "managed:temurin-21", DisplayName: "Eclipse Temurin 21", Vendor: "Eclipse Adoptium", Version: "21.0.5+11", Major: 21,
+				Source: runtimejava.SourceManaged, Executable: "/managed/temurin-21/bin/java", Valid: true, Architecture: "amd64",
+			},
+			{
+				ID: "system:broken", DisplayName: "Broken Java", Source: runtimejava.SourceSystem,
+				Executable: "C:\\private\\java.exe", Error: "probe failed for C:\\private\\java.exe", Valid: false,
+			},
+		}},
 		catalog:   runtimejava.Catalog{AvailableReleases: []int{17, 21}, AvailableLTSReleases: []int{17, 21}, MostRecentLTS: 21},
 		installed: runtimejava.Descriptor{ID: "managed:temurin-21", DisplayName: "Eclipse Temurin 21", Major: 21, Source: runtimejava.SourceManaged, Executable: "/managed/temurin-21/bin/java", Valid: true},
 	}
@@ -841,8 +1122,15 @@ func TestJavaRuntimeAPIResponses(t *testing.T) {
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), test.want) {
+		body := response.Body.String()
+		if response.Code != http.StatusOK || !strings.Contains(body, test.want) {
 			t.Fatalf("%s %s status/body = %d/%s", test.method, test.path, response.Code, response.Body.String())
+		}
+		if strings.Contains(body, `"executable"`) || strings.Contains(body, `"error"`) || strings.Contains(body, "/managed/temurin-21") || strings.Contains(body, `C:\\private`) {
+			t.Fatalf("%s %s leaked Java runtime internals: %s", test.method, test.path, body)
+		}
+		if test.path == "/api/v1/java/inventory" && !strings.Contains(body, `"unavailableReason":"probe-failed"`) {
+			t.Fatalf("inventory omitted stable unavailable reason: %s", body)
 		}
 	}
 }
@@ -966,6 +1254,27 @@ func performJSONRequest(t *testing.T, handler http.Handler, method, target strin
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func publicConfigurationUpdate(configuration minecraft.ConfigurationSnapshot) map[string]any {
+	setup := map[string]any{"mode": configuration.Local.Setup.Mode}
+	switch configuration.Local.Setup.Mode {
+	case rootletinstance.SetupManaged:
+		setup["managed"] = map[string]any{}
+	case rootletinstance.SetupHook:
+		setup["hook"] = map[string]any{}
+	case rootletinstance.SetupExternal:
+		setup["external"] = map[string]any{}
+	}
+	return map[string]any{
+		"expectedExists": true,
+		"revision":       configuration.Revision,
+		"definition":     configuration.Definition,
+		"local": map[string]any{
+			"java":  configuration.Local.Java,
+			"setup": setup,
+		},
+	}
 }
 
 type appRoundTripFunc func(*http.Request) (*http.Response, error)

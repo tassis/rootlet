@@ -71,6 +71,9 @@ func resolveJavaDefinition(
 	if err != nil {
 		return resolvedInstanceLaunch{}, err
 	}
+	if definition.Setup.Mode == rootletinstance.SetupManaged && effectiveJava.MinimumVersion != nil && selected.Major < *effectiveJava.MinimumVersion {
+		return resolvedInstanceLaunch{}, fmt.Errorf("Java runtime %q provides Java %d but managed launch requires Java %d or newer", selected.ID, selected.Major, *effectiveJava.MinimumVersion)
+	}
 	if providerMajor != nil && selected.Major < *providerMajor {
 		return resolvedInstanceLaunch{}, fmt.Errorf("Java runtime %q provides Java %d but locked managed metadata requires Java %d or newer", selected.ID, selected.Major, *providerMajor)
 	}

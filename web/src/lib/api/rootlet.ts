@@ -109,9 +109,8 @@ export interface JavaRuntimeDescriptor {
   version?: string;
   major?: number;
   source: 'managed' | 'system';
-  executable: string;
   valid: boolean;
-  error?: string;
+  unavailableReason?: 'probe-failed' | 'unavailable';
   architecture?: string;
   installedRelease?: JavaRelease;
   availableRelease?: JavaRelease;
@@ -135,6 +134,9 @@ export interface MinecraftVersionCatalog {
   stale: boolean;
 }
 
+type APIReadinessCheck = Omit<ReadinessCheck, 'action'> & { action?: ReadinessCheck['action'] | 'bootstrap' };
+type APIInstance = Omit<Instance, 'readiness'> & { readiness: APIReadinessCheck[] };
+
 const routes = {
   instance: '/api/v1/instance',
   rootletSettings: '/api/v1/settings',
@@ -157,9 +159,12 @@ const routes = {
 
 export function getInstance(inspectManifest = false) {
   const target = inspectManifest ? `${routes.instance}?${new URLSearchParams({ inspectManifest: 'true' })}` : routes.instance;
-  return apiRequest<Instance>(target, undefined, 'Instance request failed').then((instance) => ({
+  return apiRequest<APIInstance>(target, undefined, 'Instance request failed').then((instance): Instance => ({
     ...instance,
-    readiness: instance.readiness.map((check) => check.action === ('bootstrap' as string) ? { ...check, action: 'initialize' as const } : check)
+    readiness: instance.readiness.map((check): ReadinessCheck => ({
+      ...check,
+      action: check.action === 'bootstrap' ? 'initialize' : check.action
+    }))
   }));
 }
 

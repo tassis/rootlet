@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 const (
 	neoForgeMavenRoot        = "https://maven.neoforged.net/releases/net/neoforged/"
 	neoForgeArtifactIDPrefix = "neoforge-installer:v1:"
+	neoForgeArgfileLimit     = 8 << 20
 )
 
 type NeoForgeSnapshot struct {
@@ -146,6 +148,9 @@ func (NeoForgeAdapter) Prepare(ctx context.Context, resolution Resolution, reque
 	}
 	if request.JavaExecutable == "" || request.InstallerPath == "" || request.Run == nil {
 		return rootletinstance.GeneratedLaunch{}, errors.New("NeoForge preparation requires a staged installer, Java executable, and command runner")
+	}
+	if err := clearNeoForgeCandidateOutputs(request.Root, snapshot); err != nil {
+		return rootletinstance.GeneratedLaunch{}, err
 	}
 	reportProgress(ctx, ProgressUpdate{Stage: ProgressInstallerExecute, State: ProgressRunning, Action: "Running verified NeoForge installer"})
 	if err := request.Run(ctx, request.JavaExecutable, []string{"-jar", request.InstallerPath, "--installServer"}, request.Root); err != nil {
@@ -409,6 +414,50 @@ func InspectNeoForgeLaunch(rootPath string, snapshot NeoForgeSnapshot) (NeoForge
 	return launch, nil
 }
 
+func clearNeoForgeCandidateOutputs(rootPath string, snapshot NeoForgeSnapshot) error {
+	coordinate, err := neoForgeCoordinateFor(snapshot.Minecraft, snapshot.Version)
+	if err != nil {
+		return err
+	}
+	base := filepath.ToSlash(filepath.Join("libraries", "net", "neoforged", coordinate.Artifact, snapshot.Version))
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return fmt.Errorf("open NeoForge Instance root: %w", err)
+	}
+	defer root.Close()
+	for _, portable := range []string{base + "/unix_args.txt", base + "/win_args.txt"} {
+		parts := strings.Split(portable, "/")
+		prefix := ""
+		parentMissing := false
+		for _, part := range parts[:len(parts)-1] {
+			prefix = filepath.Join(prefix, part)
+			info, err := root.Lstat(prefix)
+			if errors.Is(err, os.ErrNotExist) {
+				parentMissing = true
+				break
+			}
+			if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q has an unsafe parent directory", portable)}
+			}
+		}
+		if parentMissing {
+			continue
+		}
+		path := filepath.FromSlash(portable)
+		info, err := root.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q cannot be safely replaced", portable)}
+		}
+		if err := root.Remove(path); err != nil {
+			return fmt.Errorf("remove stale NeoForge argument file %q: %w", portable, err)
+		}
+	}
+	return nil
+}
+
 func validateNeoForgeOutputFile(root *os.Root, portable string) error {
 	rootPath := filepath.FromSlash(portable)
 	parts := strings.Split(portable, "/")
@@ -433,11 +482,26 @@ func validateNeoForgeOutputFile(root *os.Root, portable string) error {
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(declared, opened) {
 		return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q changed while it was opened", portable)}
 	}
+	written, copyErr := io.Copy(io.Discard, io.LimitReader(file, neoForgeArgfileLimit+1))
+	openedAfter, statErr := file.Stat()
+	if copyErr != nil || statErr != nil {
+		return errors.Join(copyErr, statErr)
+	}
+	if written == 0 {
+		return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q is empty", portable)}
+	}
+	if written > neoForgeArgfileLimit {
+		return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q exceeds the 8 MiB limit", portable)}
+	}
 	current, err := root.Lstat(rootPath)
-	if err != nil || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(opened, current) {
+	if err != nil || current.Mode()&os.ModeSymlink != 0 || !sameNeoForgeFileState(opened, openedAfter) || !sameNeoForgeFileState(openedAfter, current) {
 		return &PolicyError{Message: fmt.Sprintf("NeoForge argument file %q changed while it was opened", portable)}
 	}
 	return nil
+}
+
+func sameNeoForgeFileState(left, right os.FileInfo) bool {
+	return os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime() == right.ModTime()
 }
 
 func neoForgeGeneratedLaunch(launch NeoForgeLaunch) rootletinstance.GeneratedLaunch {

@@ -1,10 +1,10 @@
 version: 1
 plan: .ramblings/plans/2026-11-24-instance-declaration-cutover.md
 status: in_progress
-active_task: managed-platform-ui-07a
+active_task: close-13
 updated_at: "2026-11-25"
 execution_authorization: owner_authorized_implementation_no_publication
-next_action: "Enable exact-version managed Fabric and NeoForge declarations in the wizard, keeping managed Forge unavailable, then verify preparation review flows."
+next_action: "Resume cutover closure later with obsolete-path cleanup, documentation, provider disposition, and final review; UI browser verification was explicitly deferred."
 parent_mission: Rootlet Product Foundation
 parent_phase: "Phase 2 — Instance Declaration Cutover"
 blockers: []
@@ -15,10 +15,9 @@ required_closure_evidence:
   - managed_installer_timeout_cancellation_and_descendant_reaping_tests
   - real_installer_output_fixtures_with_provenance
   - race_tests_include_instanceconfig_managed_minecraft_and_app
-  - windows_ci_executes_backend_tests
-  - windows_ci_executes_managed_adapter_installer_and_argfile_tests
+  - windows_runtime_verification_explicitly_deferred_and_not_claimed
   - svelte_documentation_and_autofixer_complete
-  - browser_matrix_recorded_with_clean_console
+  - ui_browser_verification_explicitly_deferred_and_not_claimed
   - live_provider_smoke_result_or_network_unavailable_disposition
   - final_security_review_no_blocking_or_high_findings
   - make_test_and_git_diff_check_pass
@@ -74,7 +73,7 @@ tasks:
       - "Hook and final exec/script/JAR/argfile inputs are opened through os.OpenRoot, final symlinks are rejected, opened bytes are copied to non-reused private staging, and only staged bytes are launched."
       - "Hook completion commits only after successful exit against the loaded local revision; failure, cancellation, timeout, and conflicts remain incomplete and retryable; successful Hooks run once."
       - "Unix setup commands use process groups and force-kill surviving descendants even when the leader exits; Windows commands start suspended, join a kill-on-close Job Object, then resume."
-      - "Windows Hook adapter rejects cmd.exe metacharacters it cannot preserve exactly and includes native Windows argv/cwd and immediate-descendant Job tests for Task 13 execution."
+      - "Windows Hook adapter rejects cmd.exe metacharacters it cannot preserve exactly and includes native Windows argv/cwd and immediate-descendant Job tests; live execution of those tests is explicitly deferred and is not completion evidence."
       - "Adversarial tests cover digest changes, source replacement, symlink swaps, TERM-ignoring descendants, timeout/cancellation, responsive Runtime, concurrent Start, local-revision conflict, and staged cleanup."
       - "Oracle session ses_df3b825bfffeIttkxj354RZDKC re-review found no blocking/high findings and confirmed Task 3 completion criteria met."
       - "Focused preparation tests, go test ./..., go test -race ./internal/minecraft ./internal/instanceconfig, git diff --check, and Windows cross-compilation passed on 2026-11-24."
@@ -89,7 +88,7 @@ tasks:
       - "Artifact resolution records the observed final URL; locked artifact fetch rejects redirect drift."
       - "managed.Acquirer centralizes resolver -> final URL -> revision-guarded immutable local lock -> verified atomic cache, while retries reuse the lock without consulting mutable metadata and return typed conflicts on drift."
       - "Cache tests cover integrity, corruption repair, private modes, failed publication, concurrency, and retry reuse; instanceconfig tests cover stale revision, idempotence, and immutable provider locks."
-      - "Oracle session ses_df3a8feb0ffe56FlPDeOn35crz re-review found no blocking/high findings and approved Task 4 completion; cache crash durability and Windows ACL hardening remain Task 13 medium follow-ups."
+      - "Oracle session ses_df3a8feb0ffe56FlPDeOn35crz re-review found no blocking/high findings and approved Task 4 completion; cache crash durability remains accepted and Windows ACL hardening/runtime verification is explicitly deferred."
       - "Focused managed tests, go test -race ./internal/minecraft/managed ./internal/instanceconfig, go test ./..., and git diff --check passed on 2026-11-24."
     remaining: []
   - id: vanilla-05
@@ -302,55 +301,106 @@ tasks:
       - "Oracle session ses_dee53f34dffe9carVzQqkeycz4 found no blocking/high/medium issue and assessed neoforge-07 implementation-completion-safe; both low cleanup observations were corrected."
     remaining: []
   - id: managed-platform-ui-07a
-    title: Validate managed Fabric and NeoForge through the UI
-    status: pending
+    title: Expose managed and direct launch modes through the UI
+    status: completed
     depends_on: [neoforge-07]
-    evidence: []
-    remaining:
-      - "Enable exact-version managed Fabric and NeoForge wizard declarations while keeping managed Forge unavailable."
-      - "Verify backend-owned preparation review/progress through component and desktop/mobile browser flows before implementing Forge."
+    evidence:
+      - "InstanceOnboarding now exposes Managed, Existing server JAR, Script, and Executable contracts. Managed Fabric and NeoForge require explicit exact platform versions, while managed Forge remains visibly unavailable."
+      - "Script and Executable creation use generic-server external setup, exact parsed argv without shell expansion, explicit stdin/terminate/kill stop policy, and no hidden Minecraft or Java fields. Focused Node tests cover managed Fabric/NeoForge and both direct process families."
+      - "agent-browser created a Script declaration with one Unix target and exact `--name`, `My server` argv, then started and stopped it through configured stdin policy. A separate Executable declaration ran `sleep 30` and stopped through kill policy; persisted local authority matched both requested process contracts."
+      - "Live managed Fabric 1.21.1/Loader 0.16.9 preparation displayed the backend plan and measured progress, downloaded verified installer and Java bytes, and reached Preparation complete at 100% with Java 21 while remaining offline."
+      - "Live managed NeoForge 1.21.1/21.1.200 preparation exposed a real provider-growth regression: official Maven metadata exceeded the prior 64 KiB text limit. Text/XML metadata now uses the bounded 2 MiB metadata policy and advertises compatible Accept types; focused tests cover larger valid text and oversize rejection. The same browser declaration then downloaded the 6.6 MiB verified installer, installed Java 21, and reached 100% completion."
+      - "Public Instance responses and readiness no longer expose provider artifact IDs, embedded URLs, or digests; API tests and a final live response prove the artifact summary is absent and the setup message is safely redacted."
+      - "PreparationPreviewDialog uses canonical NeoForge labeling and a provider-neutral managed launch target instead of claiming every managed adapter launches a server JAR. Script/Executable defaults are empty so operators must explicitly select real targets."
+      - "agent-browser verified the four launch choices, disabled managed Forge option, guided preparation review/progress/failure/retry states, clean browser consoles, and a 390x844 wizard with document scrollWidth 390 and contained dialog width."
+      - "Svelte autofixer reported no issues or suggestions for InstanceOnboarding and PreparationPreviewDialog. Final npm tests passed 21/21 and svelte-check reported 0 errors and 0 warnings."
+      - "Oracle session ses_dee369801ffeMIS3keq38cWNdW re-review reported no remaining blocking/high/medium findings for Task 7A after HTTP contract, frontend type, and provider-authority sanitization corrections; the plan-required Fabric unchanged-output rule remains intentionally covered for this phase."
+      - "Final make test, go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/app, Windows GOOS test compilation, npm build, and git diff --check passed on 2026-11-25."
+      - "Follow-up moved maintained managed Minecraft/Fabric/NeoForge compatibility choices and their official source URLs into web/src/lib/managed-version-catalog.json. Selection helpers filter against the live Mojang release catalog and preserve initialized exact values that are absent from a later catalog revision."
+      - "Managed Fabric and NeoForge versions are dropdowns tied to the selected Minecraft version. Browser evidence switched Fabric 1.21.1 between 0.20.1/0.16.9, changed to Fabric 1.20.2, then changed to NeoForge 20.2.93 and NeoForge 1.21.1/21.1.267 without free-text input."
+      - "Launch-method tiles use equal explicit grid tracks. Browser measurements were 353.5x112 for every desktop tile and 320x112 for every 390px mobile tile; document scrollWidth remained 390 and the dialog remained contained at 352px."
+      - "A fresh catalog-selected NeoForge 1.21.1/21.1.267 browser flow passed Resolve provider metadata, downloaded the verified 6.7 MiB installer, ran the installer, and reached Preparation complete. The browser console remained clean."
+      - "Catalog invariant and selection tests increased the Node suite to 26 passing tests. Svelte autofixer reported no issues, svelte-check reported 0 errors/warnings, npm build, make test, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_dee1d279effejduaTkGXrPIEy4 found no blocking/high/medium/low issues in tile sizing, catalog reactivity, out-of-catalog preservation, or managed selector behavior."
+    remaining: []
   - id: forge-08
     title: Implement the Forge adapter
-    status: pending
+    status: completed
     depends_on: [managed-platform-ui-07a]
-    evidence: []
-    remaining:
-      - "Verify exact installer and discover validated Forge argfile output."
+    evidence:
+      - "ForgeAdapter now supports provider and bundled lifecycle resolution for the modern 1.17+ argument-file generation. It constructs only exact net.minecraftforge:forge:<minecraft>-<forge> installer coordinates, never scrapes latest/recommended pages, and binds the published same-coordinate SHA-1 sidecar final URL into an immutable artifact snapshot."
+      - "Provider resolution validates exact Mojang Java requirements, applies any higher declared minimum, downloads through the shared verified cache, and reuses locked/completed state without metadata or artifact re-resolution. Bundled setup continues to require an adopted SHA-256 installer and explicit Java minimum."
+      - "Preparation invokes direct argv java -jar <private-staged-installer> --installServer. Before execution it rejects unsafe root, top-level launch, and full existing libraries workspace entries, including symlinks, special files, and cross-platform multiple-hardlink aliases; unsupported link-identity platforms fail closed."
+      - "Every incomplete attempt safely removes both exact coordinate-owned opaque argument-file candidates before execution. Completion therefore requires fresh, non-empty, bounded, regular non-symlink Unix and Windows argfiles under libraries/net/minecraftforge/forge/<exact-version>/; missing, partial, escaped, stale/no-op, unrelated, empty, oversized, or changed-during-read output is rejected."
+      - "A real official Forge 1.20.1/47.2.0 installer was downloaded and verified against published SHA-1 ded43dd18b3a1dd5098b114c28432224d72bd9f7 plus independently calculated SHA-256 bc2a0f7b161a2d8284df3d603f7f2b22313b246f026ad77511cbd35bcd01caac. Direct execution with Temurin 21 completed successfully and produced both recorded coordinate-owned argfiles; sanitized provenance and discovery fixtures are checked in under internal/minecraft/managed/testdata/forge/."
+      - "Focused Forge tests, the full managed package, go test ./..., go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig, Linux/Windows/illumos compilation, make test, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_dee113ef4ffeL0pDQfS5Kn7Txn completed three remediation reviews and reported no remaining blocking/high/medium Task 8 findings. Forge dispatch remains intentionally deferred to Task 9 per the plan."
+    remaining: []
   - id: managed-runtime-09
     title: Integrate managed preparation process resolution and stop ownership
-    status: pending
+    status: completed
     depends_on: [vanilla-runtime-05a, fabric-06, neoforge-07, forge-08]
-    evidence: []
-    remaining:
-      - "Commit locked provider/generated state safely and complete the setup/process/readiness/stop matrix."
+    evidence:
+      - "AdapterFor now dispatches Vanilla, Fabric, NeoForge, and Forge through the shared managed lifecycle. A bundled Forge manager test proves preparation-plan dispatch, installer execution, completion commit, completed retry without rerun, host argfile selection, private final-target staging, Start, and Stop."
+      - "Provider artifact locking remains committed before installer execution and Resolution.State carries the lock-returned revision into CommitManagedCompletion. Generic service tests reject stale original revisions and identity changes; provider adapter tests plus the existing provider-backed manager path prove locked retries do not redownload, reresolve, or change identity."
+      - "Attempt-local output handling now matches adapter contracts: Fabric fingerprints and validates its declaration-specific launch closure; opaque NeoForge and Forge retries safely remove both exact coordinate candidates and require both to be freshly regenerated. NeoForge now also enforces non-empty, 8 MiB-bounded, stable regular files, with stale/no-op, partial, empty, oversized, and symlink coverage."
+      - "Managed Java launch, Hook, Script, and Exec resolution preserve fixed Instance-root cwd, JVM/heap/target/application ordering, exact family-owned argv, controlled Unix shebangs, Windows script unsupported capability, bare-exec PATH lookup, and root-contained explicit targets. Existing and focused lifecycle tests cover these contracts."
+      - "The default 30-minute managed-installer timeout is now applied through the PrepareRequest timeout. Fabric, NeoForge, and Forge cancellation tests prove process-group descendant termination and retryable incomplete state; a short injected Forge timeout proves DeadlineExceeded, descendant reaping, and no generated completion."
+      - "Final Windows processes are created suspended, assigned to a kill-on-close Job Object, resumed only after attachment, and publish manager ownership only after successful spawn/attachment. Unix processes retain process-group ownership. Failed spawn/attachment paths kill/reap without PID, stop policy, or runtime ownership; Windows package cross-compilation passed."
+      - "Repeated Stop while an owned stop is already in progress returns a typed operation-in-progress result instead of resending policy actions. A focused test proves one graceful request and exactly one timeout escalation to the owned process tree."
+      - "The prescribed focused managed/resolve/readiness/launch/script/stop/ownership/stale/partial/timeout/cancel/descendant suite, go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig, Windows cross-compilation, go test ./..., make test, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_dee023dd5ffeWG0AifoF972dxz completed remediation reviews and reported no remaining blocking/high/medium Task 9 issues under the explicit opaque-argfile, retained Fabric freshness, shared-lineage, and then-current Windows-evidence boundary; live Windows verification was subsequently deferred by operator decision."
+    remaining: []
   - id: provider-review-10
     title: Review managed trust and lifecycle integration
-    status: pending
+    status: completed
     depends_on: [managed-runtime-09]
-    evidence: []
-    remaining:
-      - "Resolve trust/lifecycle review findings and record managed/full race evidence."
+    evidence:
+      - "Oracle session ses_dedfa07c5ffe2Q6T5K2dZekAP5 audited provider allowlists/redirects, limits/MIME, exact coordinates, artifact snapshots/locking, cache integrity, installer/final-target staging, stale output, revision lineage, manager responsiveness, process ownership, and stop escalation. After remediation it approved the Task 10 gate with no remaining blocking/high findings."
+      - "Successful Unix installer ownership now retains the Setpgid process-group ID directly from the spawned PID, force-cleans surviving group members on every exit path, and propagates ownership cleanup failures. A regression test proves a successful fast leader cannot leave its long-lived descendant running."
+      - "Final Unix process ownership likewise retains PGID without a post-start lookup race, retries forced cleanup on ownership-close failure, logs cleanup failures even when Wait also fails, and does not publish offline until cleanup has run. A natural-leader-exit test proves a surviving descendant is reaped before offline state."
+      - "Managed final launch now rejects explicit Java below every effective declared minimum, including completed bundled setups without provider snapshots. Final target staging rejects hardlinks, bounds opaque Forge-family argfiles to 8 MiB, and verifies source descriptor/path identity, size, and mtime after copying."
+      - "instance.json reads now compare the opened regular file with pre/post path state and reject swaps or in-read mutation. README documents the accepted v1 prerequisite that only one Rootlet process may manage a given --root because store/cache/lifecycle locks are process-local."
+      - "Accepted v1 trust boundaries: provider HTTPS metadata is the authenticity root; same-origin sidecars are corruption checks rather than signatures; Forge SHA-1 is legacy provider-published integrity; verified installers may perform trusted transitive downloads; Forge-family argfiles and generated libraries remain opaque provider-owned contracts; public locked/verified status covers the acquired artifact, not the complete generated installation. The operator explicitly deferred live Windows verification on 2026-11-25, so Windows runtime behavior must not be represented as verified and is not a cutover completion gate."
+      - "The remaining medium cache limitation is crash durability, not integrity: remove-before-rename publication without directory fsync can lose a valid cache entry during a crash, but later use re-verifies or redownloads bytes under the documented single-process root contract."
+      - "go test ./..., go test -race ./internal/instanceconfig ./internal/minecraft/managed ./internal/minecraft ./internal/app, Windows cross-compilation, make test, and git diff --check passed on 2026-11-25."
+    remaining: []
   - id: api-11
     title: Finalize API contracts and error bodies
-    status: pending
+    status: completed
     depends_on: [provider-review-10]
-    evidence: []
-    remaining:
-      - "Expose typed lifecycle state, remove re-import, and prove response sanitization/OpenAPI shape."
+    evidence:
+      - "Instance lifecycle endpoints already expose optional manifest detection, explicit root/upload/guided bootstrap, revision-guarded configuration/export operations, managed preparation, staged readiness, and local-definition export without legacy import-preview/import-confirm routes."
+      - "Instance configuration/read/mutation API errors now use stable public messages instead of serializing path-bearing conflict, reset, invalid-document, unsupported-version, and internal errors. Start/Prepare and Deployment.PreparationError sanitize provider URLs and host-private paths."
+      - "Sanitizer tests now include deployment preparation errors and instance error mappers with adversarial private paths/provider URLs. The focused Task 11 app suite passes."
+      - "Oracle session ses_dedeace37ffe0Jc11S5stoqgTj found no blocking issue but identified remaining high API work before Task 11 completion."
+      - "Every adoption-identity change now returns reset-required after initialization, including incomplete managed setup; the runtime-preserving replacement branch and its setup-completion exception were removed. Service and API regression tests pass."
+      - "Java inventory/install endpoints now return public runtime DTOs that omit executable paths and raw probe errors; unavailable runtimes expose only stable unavailable/probe-failed reason codes. API tests cover Unix and Windows private-path redaction."
+      - "Settings, server-settings, EULA, Stop, Command, Java-validation, and export request errors now return fixed public messages without attaching or serializing underlying errors. Adversarial helper tests cover private paths and provider URLs."
+      - "OpenAPI now structurally models Setup, LocalSetup, Process, StopPolicy, and managed/jar/argfile Java variants with exact discriminators, required/null fields, inactive-field rejection, and marker-only public local setup. Structural tests verify variants, nullable fields, private Java-field absence, methods, and removed route/field tokens."
+      - "Bootstrap source is constrained to root|upload and invalid values return 400. Public setup marker updates preserve locked/completed internal setup authority while identity changes still require reset."
+      - "Lifecycle errors now classify readiness/capability conflicts as 409, provider/trust failures as 502, and unknown internal/read failures as 500 with stable sanitized bodies."
+      - "Oracle session ses_dedc77d36ffenslZTSthS9jj1u approved the final Task 11 gate with no remaining blocking/high findings. go test ./..., the required four-package race suite, make test, and git diff --check passed on 2026-11-25."
+    remaining: []
   - id: frontend-12
     title: Update frontend contracts and Instance flows
-    status: pending
+    status: completed
     depends_on: [api-11]
-    evidence: []
-    remaining:
-      - "Complete Svelte workflow, UI cutover, and operator-driven browser evidence."
+    evidence:
+      - "Frontend TypeScript contracts now use marker-only public local setup unions and Java runtime DTOs without executable paths/raw probe errors. Settings no longer renders host executable paths and shows stable unavailable-reason copy."
+      - "Svelte documentation for state, keyed each blocks, and best practices was reviewed. svelte-autofixer reports no issues in the changed settings page; its sole advisory is the intentional pre-existing effect that synchronizes dirty state to the shared navigation store."
+      - "npm test (26/26), npm run check (0 errors/warnings), npm run build, and focused app/instanceconfig tests pass after the initial frontend contract slice."
+      - "The readiness wire action is now explicitly typed, managed Java version is read-only in the editor, and preparation displays an accessible indeterminate progress state until backend progress becomes measurable."
+      - "svelte-autofixer reports no issues or suggestions for every changed Svelte component. npm test (26/26), npm run check (0 errors/warnings), npm run build, and git diff --check pass after the final frontend slice."
+      - "The operator explicitly waived Task 12 browser/UI verification on 2026-11-25 and requested that issues found during later real-world testing be handled with the planned frontend/backend refactor. This checklist does not claim browser verification or a clean-console matrix."
+    remaining: []
   - id: close-13
-    title: Add Windows execution evidence and close the cutover
+    title: Close the cutover
     status: pending
     depends_on: [frontend-12]
     evidence: []
     remaining:
-      - "Add executing Windows CI, remove obsolete behavior, update docs, and record full/browser/provider evidence."
+      - "Remove obsolete behavior, update docs including the deferred Windows-verification boundary, and record full/browser/provider evidence."
   - id: final-review-14
     title: Final security and mission review
     status: pending

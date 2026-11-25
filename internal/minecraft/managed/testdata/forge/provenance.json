@@ -1,0 +1,16 @@
+{
+  "capturedAt": "2026-11-25",
+  "host": "linux-amd64",
+  "java": "Eclipse Temurin 21.0.13.1+2 JRE",
+  "minecraftVersion": "1.20.1",
+  "forgeVersion": "1.20.1-47.2.0",
+  "coordinate": "net.minecraftforge:forge:1.20.1-47.2.0",
+  "installerURL": "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar",
+  "installerSHA1URL": "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar.sha1",
+  "installerSHA1": "ded43dd18b3a1dd5098b114c28432224d72bd9f7",
+  "installerSHA256": "bc2a0f7b161a2d8284df3d603f7f2b22313b246f026ad77511cbd35bcd01caac",
+  "invocation": ["java", "-jar", "forge-1.20.1-47.2.0-installer.jar", "--installServer"],
+  "result": "The server installed successfully",
+  "unixArgsFile": "libraries/net/minecraftforge/forge/1.20.1-47.2.0/unix_args.txt",
+  "windowsArgsFile": "libraries/net/minecraftforge/forge/1.20.1-47.2.0/win_args.txt"
+}

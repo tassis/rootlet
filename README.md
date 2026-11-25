@@ -29,6 +29,11 @@ By default Rootlet manages its current working directory and listens only on
 ./rootlet --root /path/to/server --listen 127.0.0.1:9090
 ```
 
+Run only one Rootlet process for a given `--root`. Instance-state, provider-cache,
+and process-lifecycle coordination is process-local; concurrent Rootlet processes
+against the same root are unsupported and can race each other's preparation or
+runtime ownership.
+
 API documentation is available at `/docs` while Rootlet is running.
 
 ## Current scope

@@ -59,6 +59,8 @@ func AdapterFor(platform string) (Adapter, bool) {
 		return FabricAdapter{}, true
 	case "neoforge":
 		return NeoForgeAdapter{}, true
+	case "forge":
+		return ForgeAdapter{}, true
 	default:
 		return nil, false
 	}

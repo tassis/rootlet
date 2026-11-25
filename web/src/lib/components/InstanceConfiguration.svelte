@@ -198,6 +198,16 @@
 
   function attachDialog(node: HTMLDialogElement) {
     node.showModal();
+    if (managed) {
+      const javaVersionInput = Array.from(node.querySelectorAll('label'))
+        .find((label) => label.firstChild?.textContent?.trim() === 'Java version')
+        ?.querySelector('input');
+      if (javaVersionInput) {
+        javaVersionInput.readOnly = true;
+        javaVersionInput.setAttribute('aria-readonly', 'true');
+        javaVersionInput.title = 'Managed setup owns the required Java version.';
+      }
+    }
     return () => node.close();
   }
 

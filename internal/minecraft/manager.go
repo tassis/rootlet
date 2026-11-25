@@ -67,32 +67,34 @@ type Manager struct {
 	mu   sync.Mutex
 	// instanceMu is the configuration mutation gate. Code needing both locks
 	// must acquire instanceMu before mu.
-	instanceMu        sync.Mutex
-	instanceStore     *instanceconfig.Store
-	instanceIO        *instanceconfig.Service
-	settingsMu        sync.Mutex
-	cmd               *exec.Cmd
-	stdin             io.WriteCloser
-	stopPolicy        rootletinstance.StopPolicy
-	minecraftKind     bool
-	startedAt         time.Time
-	logs              *logBuffer
-	status            string
-	players           []string
-	rcon              RCONStatus
-	rconClient        *rootletrcon.Client
-	lastRCONCheck     time.Time
-	stopDeadline      time.Time
-	javaMu            sync.RWMutex
-	javaInventory     JavaRuntimeInventory
-	managedAcquirerMu sync.RWMutex
-	managedAcquirer   *managedprovider.Acquirer
-	versionCatalogMu  sync.Mutex
-	versionCatalog    MinecraftVersionCatalog
-	versionCatalogAt  time.Time
-	preparationError  string
-	preparation       *PreparationProgressSnapshot
-	preparationCount  uint64
+	instanceMu              sync.Mutex
+	instanceStore           *instanceconfig.Store
+	instanceIO              *instanceconfig.Service
+	settingsMu              sync.Mutex
+	cmd                     *exec.Cmd
+	processOwnership        managedProcessOwnership
+	stdin                   io.WriteCloser
+	stopPolicy              rootletinstance.StopPolicy
+	minecraftKind           bool
+	startedAt               time.Time
+	logs                    *logBuffer
+	status                  string
+	players                 []string
+	rcon                    RCONStatus
+	rconClient              *rootletrcon.Client
+	lastRCONCheck           time.Time
+	stopDeadline            time.Time
+	javaMu                  sync.RWMutex
+	javaInventory           JavaRuntimeInventory
+	managedAcquirerMu       sync.RWMutex
+	managedAcquirer         *managedprovider.Acquirer
+	managedInstallerTimeout time.Duration
+	versionCatalogMu        sync.Mutex
+	versionCatalog          MinecraftVersionCatalog
+	versionCatalogAt        time.Time
+	preparationError        string
+	preparation             *PreparationProgressSnapshot
+	preparationCount        uint64
 }
 
 func NewManager(root string) (*Manager, error) {
@@ -123,15 +125,16 @@ func NewManager(root string) (*Manager, error) {
 		return nil, fmt.Errorf("initialize managed provider cache: %w", err)
 	}
 	return &Manager{
-		root:            absRoot,
-		instanceStore:   instanceStore,
-		instanceIO:      instanceIO,
-		logs:            newLogBuffer(),
-		status:          "offline",
-		players:         []string{},
-		rconClient:      &rootletrcon.Client{Timeout: 2 * time.Second, IdleTimeout: 100 * time.Millisecond},
-		javaInventory:   javaInventory,
-		managedAcquirer: &managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(nil), Cache: managedCache, Lock: instanceIO},
+		root:                    absRoot,
+		instanceStore:           instanceStore,
+		instanceIO:              instanceIO,
+		logs:                    newLogBuffer(),
+		status:                  "offline",
+		players:                 []string{},
+		rconClient:              &rootletrcon.Client{Timeout: 2 * time.Second, IdleTimeout: 100 * time.Millisecond},
+		javaInventory:           javaInventory,
+		managedAcquirer:         &managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(nil), Cache: managedCache, Lock: instanceIO},
+		managedInstallerTimeout: defaultManagedInstallerTimeout,
 	}, nil
 }
 
@@ -378,9 +381,19 @@ func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
 		stdin.Close()
 		return fmt.Errorf("start server: %w", err)
 	}
+	ownership, err := attachManagedProcess(cmd)
+	if err != nil {
+		closeStagedInputs(stagedTargets)
+		m.logs.restore(previousLogs)
+		stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fmt.Errorf("attach server process ownership: %w", err)
+	}
 
 	m.mu.Lock()
 	m.cmd = cmd
+	m.processOwnership = ownership
 	m.stdin = stdin
 	m.stopPolicy = state.stopPolicy
 	m.minecraftKind = state.minecraftKind
@@ -390,7 +403,7 @@ func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
 	started = true
 	m.mu.Unlock()
 	m.logs.Append(fmt.Sprintf("[Rootlet] Started %s with PID %d", state.target, cmd.Process.Pid))
-	go m.wait(cmd, stagedTargets)
+	go m.wait(cmd, ownership, stagedTargets)
 	return nil
 }
 
@@ -419,7 +432,7 @@ func (m *Manager) requirePreparationAvailable() error {
 
 func (m *Manager) requirePreparationAvailableLocked() error {
 	if m.cmd != nil || m.status != "offline" || m.rcon.Connected {
-		return errors.New("server is not offline")
+		return &OperationInProgressError{Operation: "server runtime"}
 	}
 	return nil
 }
@@ -483,9 +496,14 @@ func (m *Manager) Stop(ctx context.Context) error {
 		m.mu.Unlock()
 		return errors.New("server process is not owned by Rootlet")
 	}
+	if m.status == "stopping" {
+		m.mu.Unlock()
+		return &OperationInProgressError{Operation: "stop"}
+	}
 	previousStatus := m.status
 	m.status = "stopping"
 	cmd := m.cmd
+	ownership := m.processOwnership
 	stdin := m.stdin
 	policy := m.stopPolicy
 	minecraftKind := m.minecraftKind
@@ -499,7 +517,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		if err == nil {
 			m.logs.Append("[Rootlet] Stop requested through RCON")
 			if cmd != nil {
-				go m.killAfter(cmd, timeout)
+				go m.killAfter(cmd, ownership, timeout)
 			}
 			return nil
 		}
@@ -511,24 +529,24 @@ func (m *Manager) Stop(ctx context.Context) error {
 			if _, err := io.WriteString(stdin, *policy.Command+"\n"); err == nil {
 				m.logs.Append("[Rootlet] Stop requested through stdin")
 				if cmd != nil {
-					go m.killAfter(cmd, timeout)
+					go m.killAfter(cmd, ownership, timeout)
 				}
 				return nil
 			}
 		}
 	case "terminate":
 		if cmd != nil {
-			if err := signalManagedProcess(cmd, false); err == nil {
+			if err := signalManagedProcess(cmd, ownership, false); err == nil {
 				m.logs.Append("[Rootlet] Graceful process termination requested")
 			} else {
 				m.logs.Append("[Rootlet] Graceful process termination failed: " + err.Error())
 			}
-			go m.killAfter(cmd, timeout)
+			go m.killAfter(cmd, ownership, timeout)
 			return nil
 		}
 	case "kill":
 		if cmd != nil {
-			if err := signalManagedProcess(cmd, true); err == nil {
+			if err := signalManagedProcess(cmd, ownership, true); err == nil {
 				m.logs.Append("[Rootlet] Forced process termination requested")
 				return nil
 			} else {
@@ -592,8 +610,12 @@ func (m *Manager) SendCommand(ctx context.Context, command string) error {
 	return nil
 }
 
-func (m *Manager) wait(cmd *exec.Cmd, stagedTargets []stagedSetupInput) {
+func (m *Manager) wait(cmd *exec.Cmd, ownership managedProcessOwnership, stagedTargets []stagedSetupInput) {
 	err := cmd.Wait()
+	ownershipErr := closeManagedProcessOwnership(ownership)
+	if ownershipErr != nil {
+		ownershipErr = errors.Join(ownershipErr, signalManagedProcess(cmd, ownership, true), closeManagedProcessOwnership(ownership))
+	}
 	closeStagedInputs(stagedTargets)
 
 	m.mu.Lock()
@@ -601,6 +623,7 @@ func (m *Manager) wait(cmd *exec.Cmd, stagedTargets []stagedSetupInput) {
 	if m.cmd == cmd {
 		stopped = true
 		m.cmd = nil
+		m.processOwnership = managedProcessOwnership{}
 		m.stdin = nil
 		m.stopPolicy = rootletinstance.StopPolicy{}
 		m.minecraftKind = false
@@ -616,6 +639,9 @@ func (m *Manager) wait(cmd *exec.Cmd, stagedTargets []stagedSetupInput) {
 		_ = m.rconClient.Close()
 	}
 
+	if ownershipErr != nil {
+		m.logs.Append("[Rootlet] Process ownership cleanup failed: " + ownershipErr.Error())
+	}
 	if err != nil {
 		m.logs.Append("[Rootlet] Server exited: " + err.Error())
 		return
@@ -635,7 +661,7 @@ func javaAvailable(java string) bool {
 	return err == nil
 }
 
-func (m *Manager) killAfter(cmd *exec.Cmd, timeout time.Duration) {
+func (m *Manager) killAfter(cmd *exec.Cmd, ownership managedProcessOwnership, timeout time.Duration) {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -648,7 +674,7 @@ func (m *Manager) killAfter(cmd *exec.Cmd, timeout time.Duration) {
 	m.mu.Unlock()
 	if stillRunning && cmd.Process != nil {
 		m.logs.Append("[Rootlet] Graceful stop timed out; terminating the server process")
-		if err := signalManagedProcess(cmd, true); err != nil {
+		if err := signalManagedProcess(cmd, ownership, true); err != nil {
 			m.logs.Append("[Rootlet] Forced process termination failed: " + err.Error())
 		}
 	}

@@ -1,0 +1,1 @@
+sanitized installer-owned Windows arguments

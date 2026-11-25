@@ -211,38 +211,32 @@ func (s *Service) Update(request UpdateRequest) (Document, State, error) {
 		return Document{}, state, &ConflictError{Path: s.store.path, Expected: request.Expected, Current: state}
 	}
 	if !adoptionIdentityEqual(current.Definition, request.Definition) {
-		if setupCompleted(current.Local.Setup) {
-			return Document{}, state, ErrResetRequired
-		}
-		if _, err := manifest.ExportInstance(request.Definition); err != nil {
-			return Document{}, state, fmt.Errorf("validate updated instance identity: %w", err)
-		}
-		local, err := s.buildAdoptedLocal(request.Definition)
-		if err != nil {
-			return Document{}, state, err
-		}
-		if local.Java != nil && request.Local.Java != nil {
-			local.Java.Runtime = request.Local.Java.Runtime
-		}
-		request.Local = local
-	} else if !reflect.DeepEqual(current.Local.Setup, request.Local.Setup) {
+		return Document{}, state, ErrResetRequired
+	} else if !localSetupUpdateAllowed(current.Local.Setup, request.Local.Setup) {
 		return Document{}, state, ErrResetRequired
 	}
+	request.Local.Setup = current.Local.Setup
 	document := Document{FormatVersion: FormatVersion, Definition: request.Definition, Local: request.Local}
 	next, err := s.store.saveLocked(document, request.Expected)
 	return document, next, err
 }
 
-func setupCompleted(local rootletinstance.LocalSetup) bool {
-	switch local.Mode {
+func localSetupUpdateAllowed(current, requested rootletinstance.LocalSetup) bool {
+	if reflect.DeepEqual(current, requested) {
+		return true
+	}
+	if current.Mode != requested.Mode {
+		return false
+	}
+	switch current.Mode {
 	case rootletinstance.SetupManaged:
-		return local.Managed == nil || local.Managed.Completed
+		return requested.Managed != nil && reflect.DeepEqual(*requested.Managed, rootletinstance.ManagedLocalState{}) && requested.Hook == nil && requested.External == nil
 	case rootletinstance.SetupHook:
-		return local.Hook == nil || local.Hook.CompletedFingerprint != nil
+		return requested.Hook != nil && reflect.DeepEqual(*requested.Hook, rootletinstance.HookLocalState{}) && requested.Managed == nil && requested.External == nil
 	case rootletinstance.SetupExternal:
-		return true
+		return requested.External != nil && reflect.DeepEqual(*requested.External, rootletinstance.ExternalLocalState{}) && requested.Managed == nil && requested.Hook == nil
 	default:
-		return true
+		return false
 	}
 }
 
