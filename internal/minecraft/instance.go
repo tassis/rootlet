@@ -9,14 +9,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/tassis/rootlet/internal/manifest"
+	rootletinstance "github.com/tassis/rootlet/internal/instance"
+	"github.com/tassis/rootlet/internal/instanceconfig"
 )
 
-var (
-	ErrInstanceSettingsConflict = errors.New("instance settings changed since they were loaded; reload before saving")
-	ErrInstanceSettingsLocked   = errors.New("stop the instance before changing launch settings")
-	ErrInstanceSettingsReadOnly = errors.New("the selected driver does not expose editable launch settings")
-)
+var ErrInstanceConfigurationLocked = errors.New("stop the instance before changing instance configuration")
 
 type DriverDescriptor struct {
 	ID           string   `json:"id,omitempty"`
@@ -24,36 +21,33 @@ type DriverDescriptor struct {
 	Capabilities []string `json:"capabilities"`
 }
 
-type ManifestStatus struct {
-	Exists bool   `json:"exists"`
-	Valid  bool   `json:"valid"`
-	Error  string `json:"error,omitempty"`
-}
-
 type LaunchSummary struct {
-	Ready              bool     `json:"ready"`
-	Type               string   `json:"type,omitempty"`
-	Java               string   `json:"java,omitempty"`
-	JavaRuntime        string   `json:"javaRuntime,omitempty"`
-	JavaSource         string   `json:"javaSource,omitempty"`
-	JavaVendor         string   `json:"javaVendor,omitempty"`
-	JavaRuntimeVersion string   `json:"javaRuntimeVersion,omitempty"`
-	JavaVersion        int      `json:"javaVersion,omitempty"`
-	InitialMemory      string   `json:"initialMemory,omitempty"`
-	MaximumMemory      string   `json:"maximumMemory,omitempty"`
-	JVMArgs            []string `json:"jvmArgs"`
-	ServerArgs         []string `json:"serverArgs"`
-	Target             string   `json:"target,omitempty"`
-	ResolvedCommand    []string `json:"resolvedCommand"`
-	Error              string   `json:"error,omitempty"`
+	Ready                bool     `json:"ready"`
+	Type                 string   `json:"type,omitempty"`
+	Java                 string   `json:"java,omitempty"`
+	JavaRuntime          string   `json:"javaRuntime,omitempty"`
+	JavaRuntimeSelection string   `json:"javaRuntimeSelection,omitempty"`
+	JavaSource           string   `json:"javaSource,omitempty"`
+	JavaVendor           string   `json:"javaVendor,omitempty"`
+	JavaRuntimeVersion   string   `json:"javaRuntimeVersion,omitempty"`
+	JavaVersion          int      `json:"javaVersion,omitempty"`
+	InitialMemory        string   `json:"initialMemory,omitempty"`
+	MaximumMemory        string   `json:"maximumMemory,omitempty"`
+	JVMArgs              []string `json:"jvmArgs"`
+	ServerArgs           []string `json:"serverArgs"`
+	Target               string   `json:"target,omitempty"`
+	ResolvedCommand      []string `json:"resolvedCommand"`
+	Error                string   `json:"error,omitempty"`
+	Warnings             []string `json:"warnings"`
 }
 
 type ReadinessCheck struct {
-	ID     string `json:"id"`
-	State  string `json:"state"`
-	Label  string `json:"label"`
-	Detail string `json:"detail,omitempty"`
-	Action string `json:"action,omitempty"`
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Label    string `json:"label"`
+	Detail   string `json:"detail,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
 }
 
 type InstanceFact struct {
@@ -61,55 +55,92 @@ type InstanceFact struct {
 	Value string `json:"value"`
 }
 
+type DeploymentArtifactSummary struct {
+	ID        string `json:"id"`
+	Algorithm string `json:"algorithm"`
+	Digest    string `json:"digest"`
+}
+
+type DeploymentSummary struct {
+	State            string                     `json:"state"`
+	Mode             string                     `json:"mode,omitempty"`
+	Platform         string                     `json:"platform,omitempty"`
+	Version          string                     `json:"version,omitempty"`
+	Artifact         *DeploymentArtifactSummary `json:"artifact,omitempty"`
+	GeneratedMode    string                     `json:"generatedMode,omitempty"`
+	PreparationError string                     `json:"preparationError,omitempty"`
+}
+
 type InstanceSnapshot struct {
-	Name       string           `json:"name"`
-	Version    string           `json:"version,omitempty"`
-	Root       string           `json:"root"`
-	Manifest   ManifestStatus   `json:"manifest"`
-	Driver     DriverDescriptor `json:"driver"`
-	Launch     LaunchSummary    `json:"launch"`
-	Readiness  []ReadinessCheck `json:"readiness"`
-	Facts      []InstanceFact   `json:"facts"`
-	Configured bool             `json:"configured"`
+	Name            string                      `json:"name"`
+	Root            string                      `json:"root"`
+	Configuration   InstanceConfigurationStatus `json:"configuration"`
+	Driver          DriverDescriptor            `json:"driver"`
+	Launch          LaunchSummary               `json:"launch"`
+	Readiness       []ReadinessCheck            `json:"readiness"`
+	Facts           []InstanceFact              `json:"facts"`
+	Configured      bool                        `json:"configured"`
+	Deployment      DeploymentSummary           `json:"deployment"`
+	PreparationPlan []PreparationPlanStep       `json:"preparationPlan"`
+	Initialization  InitializationSummary       `json:"initialization"`
 }
 
-type InstanceSettings struct {
-	Driver    string              `json:"driver"`
-	Editable  bool                `json:"editable"`
-	Minecraft *LaunchConfig       `json:"minecraft,omitempty"`
-	Custom    *CustomLaunchConfig `json:"custom,omitempty"`
-	Revision  string              `json:"revision"`
+type InitializationSummary struct {
+	State                string                       `json:"state"`
+	ManifestExists       bool                         `json:"manifestExists"`
+	ManifestValid        bool                         `json:"manifestValid"`
+	ManifestInspectError string                       `json:"manifestInspectError,omitempty"`
+	ManifestDiagnostics  []rootletinstance.Diagnostic `json:"manifestDiagnostics"`
 }
 
-type InstanceSettingsUpdate struct {
-	Driver    string
-	Minecraft *LaunchConfig
-	Custom    *CustomLaunchConfig
-	Revision  string
+type InstanceConfigurationStatus struct {
+	State       string                       `json:"state"`
+	Exists      bool                         `json:"exists"`
+	Revision    *string                      `json:"revision"`
+	Path        string                       `json:"path"`
+	Diagnostics []rootletinstance.Diagnostic `json:"diagnostics"`
 }
 
 type instanceState struct {
-	document      manifest.Document
+	document      instanceconfig.Document
+	configuration instanceconfig.State
 	spec          LaunchSpec
 	launch        LaunchSummary
 	target        string
-	stopCommand   string
-	manifestError error
+	stopPolicy    rootletinstance.StopPolicy
+	minecraftKind bool
+	missing       bool
 	configError   error
+	configErrors  []rootletinstance.Diagnostic
 	launchError   error
 }
 
 func (m *Manager) Instance() InstanceSnapshot {
+	m.instanceMu.Lock()
+	defer m.instanceMu.Unlock()
+	return m.instanceSnapshot(false)
+}
+
+func (m *Manager) InstanceWithManifestInspection() InstanceSnapshot {
+	m.instanceMu.Lock()
+	defer m.instanceMu.Unlock()
+	return m.instanceSnapshot(true)
+}
+
+func (m *Manager) instanceSnapshot(inspectManifest bool) InstanceSnapshot {
 	state := m.loadInstanceState(context.Background())
 	name := filepath.Base(m.root)
 	if name == "." || name == string(filepath.Separator) {
 		name = "Server Instance"
 	}
 	result := InstanceSnapshot{
-		Name:      name,
-		Root:      m.root,
-		Readiness: []ReadinessCheck{},
-		Facts:     []InstanceFact{},
+		Name:            name,
+		Root:            m.root,
+		Readiness:       []ReadinessCheck{},
+		Facts:           []InstanceFact{},
+		Deployment:      DeploymentSummary{State: "uninitialized"},
+		PreparationPlan: []PreparationPlanStep{},
+		Initialization:  InitializationSummary{State: "empty", ManifestDiagnostics: []rootletinstance.Diagnostic{}},
 		Driver: DriverDescriptor{
 			Capabilities: []string{},
 		},
@@ -117,76 +148,169 @@ func (m *Manager) Instance() InstanceSnapshot {
 			JVMArgs:         []string{},
 			ServerArgs:      []string{},
 			ResolvedCommand: []string{},
+			Warnings:        []string{},
+		},
+		Configuration: InstanceConfigurationStatus{
+			State: ConfigurationAbsent, Exists: state.configuration.Exists, Path: m.instanceStore.Path(), Diagnostics: []rootletinstance.Diagnostic{},
 		},
 	}
+	if state.configuration.Revision != "" {
+		revision := state.configuration.Revision
+		result.Configuration.Revision = &revision
+	}
 
-	manifestCheck := ReadinessCheck{ID: "manifest", Label: "Rootlet manifest", Action: "manifest"}
-	if state.manifestError != nil && errors.Is(state.manifestError, manifest.ErrNotFound) {
-		manifestCheck.State = "missing"
-		manifestCheck.Detail = "Add rootlet.toml to the managed root."
-		result.Manifest.Error = state.manifestError.Error()
-		result.Readiness = append(result.Readiness, manifestCheck)
-		return result
+	configurationCheck := ReadinessCheck{ID: "configuration", Label: "Instance configuration", Action: "configuration"}
+	var inspection instanceconfig.ManifestInspection
+	var inspectionErr error
+	if state.missing || inspectManifest {
+		inspection, inspectionErr = m.instanceIO.InspectManifest()
+		if inspectionErr != nil {
+			result.Initialization.ManifestInspectError = "Rootlet could not inspect the optional instance.toml."
+		} else if inspection.Exists {
+			result.Initialization.ManifestExists = true
+			result.Initialization.ManifestValid = inspection.Valid
+			result.Initialization.ManifestDiagnostics = inspection.Diagnostics
+		}
 	}
-	result.Manifest.Exists = true
-	if state.manifestError != nil {
-		manifestCheck.Action = ""
-		manifestCheck.State = "blocked"
-		manifestCheck.Detail = state.manifestError.Error()
-		result.Manifest.Error = state.manifestError.Error()
-		result.Readiness = append(result.Readiness, manifestCheck)
+	if state.missing {
+		if inspectionErr != nil {
+			configurationCheck.State = "blocked"
+			configurationCheck.Detail = "Rootlet could not inspect the optional instance.toml."
+		} else if inspection.Exists {
+			result.Initialization.State = "manifest-detected"
+			result.Initialization.ManifestExists = true
+			result.Initialization.ManifestValid = inspection.Valid
+			result.Initialization.ManifestDiagnostics = inspection.Diagnostics
+			configurationCheck.State = "pending"
+			configurationCheck.Detail = "An optional instance.toml was detected. Confirm whether to import it."
+			configurationCheck.Action = "bootstrap"
+			if !inspection.Valid {
+				configurationCheck.State = "blocked"
+				configurationCheck.Detail = "The detected instance.toml is invalid. Review it or use guided setup."
+			}
+		} else {
+			configurationCheck.State = "missing"
+			configurationCheck.Detail = "Choose a game and launch method to initialize this Instance."
+			configurationCheck.Action = "bootstrap"
+		}
+		result.Readiness = append(result.Readiness, configurationCheck)
 		return result
-	}
-	result.Name = firstNonEmpty(state.document.Service.Name, result.Name)
-	result.Version = state.document.Service.Version
-	result.Driver.ID = state.document.Service.Type
-	switch state.document.Service.Type {
-	case DriverID:
-		result.Driver.Label = "Minecraft Java"
-	case CustomDriverID:
-		result.Driver.Label = "Custom Process"
 	}
 	if state.configError != nil {
-		manifestCheck.Action = ""
-		manifestCheck.State = "blocked"
-		manifestCheck.Detail = state.configError.Error()
-		result.Manifest.Error = state.configError.Error()
-		result.Readiness = append(result.Readiness,
-			manifestCheck,
-			ReadinessCheck{ID: "driver", State: "ready", Label: result.Driver.Label + " driver", Detail: "Driver is available.", Action: "driver"},
-			ReadinessCheck{ID: "launch", State: "blocked", Label: "Launch command", Detail: state.configError.Error()},
-		)
+		result.Initialization.State = "local-error"
+		result.Configuration.State = ConfigurationError
+		result.Configuration.Diagnostics = append([]rootletinstance.Diagnostic{}, state.configErrors...)
+		configurationCheck.Action = "configuration"
+		configurationCheck.State = "blocked"
+		configurationCheck.Detail = state.configError.Error()
+		result.Readiness = append(result.Readiness, configurationCheck)
 		return result
 	}
-	result.Manifest.Valid = true
-	manifestCheck.State = "ready"
-	manifestCheck.Detail = manifest.FileName + " is valid."
-	result.Readiness = append(result.Readiness, manifestCheck)
-	if state.document.Service.Type != DriverID && state.document.Service.Type != CustomDriverID {
-		result.Readiness = append(result.Readiness,
-			ReadinessCheck{ID: "driver", State: "blocked", Label: "Service driver", Detail: fmt.Sprintf("Unsupported service type %q.", state.document.Service.Type), Action: "driver"},
-			ReadinessCheck{ID: "launch", State: "blocked", Label: "Launch command", Detail: "A supported driver is required before launch can be resolved."},
-		)
-		return result
+	definition := state.document.Definition
+	result.PreparationPlan = m.buildPreparationPlan(context.Background(), state.document)
+	result.Initialization.State = "ready"
+	result.Deployment.Mode = definition.Setup.Mode
+	if definition.Minecraft != nil {
+		result.Deployment.Platform = definition.Minecraft.Platform
+		result.Deployment.Version = definition.Minecraft.Version
 	}
-	result.Readiness = append(result.Readiness, ReadinessCheck{ID: "driver", State: "ready", Label: result.Driver.Label + " driver", Detail: "Driver is available.", Action: "driver"})
+	if definition.Setup.Mode == rootletinstance.SetupManaged && state.document.Local.Setup.Managed != nil {
+		managed := state.document.Local.Setup.Managed
+		result.Deployment.State = "pending"
+		if managed.Completed {
+			result.Deployment.State = "ready"
+		}
+		if managed.InstallerInput.ProviderArtifact != nil {
+			artifact := managed.InstallerInput.ProviderArtifact
+			result.Deployment.Artifact = &DeploymentArtifactSummary{ID: artifact.ID, Algorithm: artifact.Integrity.Algorithm, Digest: artifact.Integrity.Value}
+		}
+		if managed.GeneratedLaunch != nil {
+			result.Deployment.GeneratedMode = managed.GeneratedLaunch.Mode
+		}
+		if preparationError := m.currentPreparationError(); preparationError != "" {
+			result.Deployment.State = "failed"
+			result.Deployment.PreparationError = preparationError
+		}
+	} else {
+		result.Deployment.State = "ready"
+	}
+	result.Configuration.State = ConfigurationValid
+	result.Configuration.Exists = true
+	result.Name = firstNonEmpty(valueOfString(definition.Name), result.Name)
+	result.Driver.ID = firstNonEmpty(definition.Kind, definition.Process.Family)
+	if state.minecraftKind {
+		result.Driver.Label = "Minecraft Java"
+	} else {
+		result.Driver.Label = "Generic Process"
+	}
+	configurationCheck.State = "ready"
+	configurationCheck.Detail = instanceconfig.FileName + " is valid."
+	configurationCheck.Action = "configuration"
+	result.Readiness = append(result.Readiness, configurationCheck)
+	result.Driver.Capabilities = []string{"console", "lifecycle"}
+	if state.minecraftKind {
+		result.Driver.Capabilities = append([]string{"configuration"}, result.Driver.Capabilities...)
+	}
+	if state.minecraftKind {
+		eulaState := "blocked"
+		eulaDetail := "Accept the Minecraft EULA before starting the server."
+		if eulaAccepted(filepath.Join(m.root, "eula.txt")) {
+			eulaState = "ready"
+			eulaDetail = "Minecraft EULA accepted."
+		}
+		result.Readiness = append(result.Readiness, ReadinessCheck{ID: "eula", State: eulaState, Label: "Minecraft EULA", Detail: eulaDetail, Action: "eula"})
+	}
+	setupCheck := ReadinessCheck{ID: "setup", Label: "Instance setup"}
+	switch definition.Setup.Mode {
+	case rootletinstance.SetupExternal:
+		setupCheck.State = "ready"
+		setupCheck.Detail = "External setup requires no Rootlet preparation."
+	case rootletinstance.SetupHook:
+		if state.document.Local.Setup.Hook != nil && state.document.Local.Setup.Hook.CompletedFingerprint != nil && *state.document.Local.Setup.Hook.CompletedFingerprint == state.document.Local.Setup.Hook.Fingerprint {
+			setupCheck.State = "ready"
+			setupCheck.Detail = "Hook setup is complete."
+		} else {
+			setupCheck.State = "pending"
+			setupCheck.Detail = "Prepare the adopted Hook before launch."
+			setupCheck.Action = "prepare"
+		}
+	case rootletinstance.SetupManaged:
+		if state.document.Local.Setup.Managed != nil && state.document.Local.Setup.Managed.Completed {
+			setupCheck.State = "ready"
+			setupCheck.Detail = "Managed setup is complete."
+			if result.Deployment.Artifact != nil {
+				setupCheck.Detail = fmt.Sprintf("Managed setup is complete. %s is locked and verified with %s.", result.Deployment.Artifact.ID, strings.ToUpper(result.Deployment.Artifact.Algorithm))
+			}
+		} else {
+			setupCheck.State = "pending"
+			setupCheck.Detail = "Prepare the managed server artifact before launch."
+			setupCheck.Action = "prepare"
+		}
+	}
+	if result.Deployment.PreparationError != "" {
+		setupCheck.State = "blocked"
+		setupCheck.Detail = result.Deployment.PreparationError
+		setupCheck.Action = "prepare"
+	}
+	result.Readiness = append(result.Readiness, setupCheck)
 	if state.launchError != nil {
 		result.Launch = state.launch
+		if definition.Setup.Mode == rootletinstance.SetupManaged && (state.document.Local.Setup.Managed == nil || !state.document.Local.Setup.Managed.Completed) {
+			result.Configured = true
+			result.Readiness = append(result.Readiness, ReadinessCheck{ID: "launch", State: "pending", Label: "Launch command", Detail: "The managed launch command will be generated during preparation."})
+			return result
+		}
 		result.Launch.Error = state.launchError.Error()
-		result.Readiness = append(result.Readiness, ReadinessCheck{ID: "launch", State: "blocked", Label: "Launch command", Detail: state.launchError.Error(), Action: "launch"})
+		result.Readiness = append(result.Readiness, ReadinessCheck{ID: "launch", State: "blocked", Label: "Launch command", Detail: state.launchError.Error(), Action: "configuration"})
 		return result
 	}
 
-	result.Driver.Capabilities = []string{"console", "lifecycle"}
-	if state.document.Service.Type == DriverID {
-		result.Driver.Capabilities = append([]string{"configuration"}, result.Driver.Capabilities...)
-	}
 	result.Configured = true
 	result.Launch = state.launch
 	result.Readiness = append(result.Readiness,
-		ReadinessCheck{ID: "launch", State: "ready", Label: "Launch command", Detail: state.target + " is available.", Action: "launch"},
+		ReadinessCheck{ID: "launch", State: "ready", Label: "Launch command", Detail: state.target + " is available.", Action: "configuration"},
 	)
-	if state.document.Service.Type == CustomDriverID {
+	if !state.minecraftKind {
 		return result
 	}
 
@@ -198,14 +322,6 @@ func (m *Manager) Instance() InstanceSnapshot {
 		propertiesDetail = "server.properties is available."
 	}
 	result.Readiness = append(result.Readiness, ReadinessCheck{ID: "server-properties", State: propertiesState, Label: "Server configuration", Detail: propertiesDetail, Action: "server"})
-	eulaState := "blocked"
-	eulaDetail := "Accept the Minecraft EULA before starting the server."
-	if eulaAccepted(filepath.Join(m.root, "eula.txt")) {
-		eulaState = "ready"
-		eulaDetail = "Minecraft EULA accepted."
-	}
-	result.Readiness = append(result.Readiness, ReadinessCheck{ID: "eula", State: eulaState, Label: "Minecraft EULA", Detail: eulaDetail, Action: "eula"})
-
 	rconState := "inactive"
 	rconDetail := "RCON is optional and currently disabled."
 	if strings.EqualFold(properties["enable-rcon"], "true") {
@@ -227,191 +343,101 @@ func (m *Manager) Instance() InstanceSnapshot {
 			rconDetail = fmt.Sprintf("RCON is configured on port %d.", rconPort)
 		}
 	}
-	result.Readiness = append(result.Readiness, ReadinessCheck{ID: "rcon", State: rconState, Label: "RCON", Detail: rconDetail, Action: "rcon"})
+	result.Readiness = append(result.Readiness, ReadinessCheck{ID: "rcon", State: rconState, Label: "RCON", Detail: rconDetail, Action: "rcon", Optional: true})
 
-	result.Facts = append(result.Facts,
-		InstanceFact{Key: "RAM", Value: state.launch.InitialMemory + " / " + state.launch.MaximumMemory},
-		InstanceFact{Key: "PORT", Value: fmt.Sprintf("%d", intProperty(properties, "server-port", 25565))},
-	)
+	if state.launch.InitialMemory != "" || state.launch.MaximumMemory != "" {
+		result.Facts = append(result.Facts, InstanceFact{Key: "RAM", Value: state.launch.InitialMemory + " / " + state.launch.MaximumMemory})
+	}
+	result.Facts = append(result.Facts, InstanceFact{Key: "PORT", Value: fmt.Sprintf("%d", intProperty(properties, "server-port", 25565))})
 	return result
 }
 
-func (m *Manager) InstanceSettings() (InstanceSettings, error) {
-	m.instanceMu.Lock()
-	defer m.instanceMu.Unlock()
-	return m.instanceSettingsLocked()
-}
-
-func (m *Manager) UpdateInstanceSettings(update InstanceSettingsUpdate) (InstanceSettings, error) {
-	m.instanceMu.Lock()
-	defer m.instanceMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.status != "offline" || m.cmd != nil || m.rcon.Connected {
-		return InstanceSettings{}, ErrInstanceSettingsLocked
-	}
-
-	document, currentRevision, err := manifest.LoadWithRevision(m.root)
-	if err != nil && !errors.Is(err, manifest.ErrNotFound) {
-		return InstanceSettings{}, err
-	}
-	if currentRevision != update.Revision {
-		return InstanceSettings{}, ErrInstanceSettingsConflict
-	}
-	service := document.Service
-	if errors.Is(err, manifest.ErrNotFound) {
-		service.Name = filepath.Base(m.root)
-	}
-	service.Type = strings.TrimSpace(update.Driver)
-
-	var launch any
-	var settings InstanceSettings
-	switch service.Type {
-	case DriverID:
-		if update.Minecraft == nil {
-			return InstanceSettings{}, errors.New("minecraft launch settings are required")
-		}
-		config, err := normalizeMinecraftLaunch(*update.Minecraft)
-		if err != nil {
-			return InstanceSettings{}, err
-		}
-		config.JVMArgs = nonNilStrings(config.JVMArgs)
-		config.ServerArgs = nonNilStrings(config.ServerArgs)
-		launch = config
-		settings = InstanceSettings{Driver: DriverID, Editable: true, Minecraft: &config}
-	case CustomDriverID:
-		if update.Custom == nil {
-			return InstanceSettings{}, errors.New("custom launch settings are required")
-		}
-		config, err := normalizeCustomLaunch(*update.Custom)
-		if err != nil {
-			return InstanceSettings{}, err
-		}
-		config.Args = nonNilStrings(config.Args)
-		launch = config
-		settings = InstanceSettings{Driver: CustomDriverID, Editable: true, Custom: &config}
-	default:
-		return InstanceSettings{}, ErrInstanceSettingsReadOnly
-	}
-	_, revision, err := manifest.ReplaceConfiguration(m.root, update.Revision, service, launch)
-	if errors.Is(err, manifest.ErrConflict) {
-		return InstanceSettings{}, ErrInstanceSettingsConflict
-	}
-	if err != nil {
-		return InstanceSettings{}, err
-	}
-	settings.Revision = revision
-	return settings, nil
-}
-
-func (m *Manager) instanceSettingsLocked() (InstanceSettings, error) {
-	document, revision, err := manifest.LoadWithRevision(m.root)
-	if errors.Is(err, manifest.ErrNotFound) {
-		config := LaunchConfig{
-			Type:          "jar",
-			JavaRuntime:   "auto",
-			Jar:           "server.jar",
-			InitialMemory: "1G",
-			MaximumMemory: "2G",
-			JVMArgs:       []string{},
-			ServerArgs:    []string{"nogui"},
-		}
-		return InstanceSettings{Driver: DriverID, Editable: true, Minecraft: &config, Revision: revision}, nil
-	}
-	if err != nil {
-		return InstanceSettings{}, err
-	}
-	switch document.Service.Type {
-	case DriverID:
-		config, err := decodeMinecraftLaunch(document)
-		if err != nil {
-			return InstanceSettings{}, err
-		}
-		config.JVMArgs = nonNilStrings(config.JVMArgs)
-		config.ServerArgs = nonNilStrings(config.ServerArgs)
-		return InstanceSettings{Driver: DriverID, Editable: true, Minecraft: &config, Revision: revision}, nil
-	case CustomDriverID:
-		config, err := decodeCustomLaunch(document)
-		if err != nil {
-			return InstanceSettings{}, err
-		}
-		config.Args = nonNilStrings(config.Args)
-		return InstanceSettings{Driver: CustomDriverID, Editable: true, Custom: &config, Revision: revision}, nil
-	default:
-		return InstanceSettings{Driver: document.Service.Type, Editable: false, Revision: revision}, nil
-	}
-}
-
 func (m *Manager) loadInstanceState(ctx context.Context) instanceState {
-	document, err := manifest.Load(m.root)
-	if err != nil {
-		return instanceState{manifestError: err}
+	adopted, err := m.instanceIO.EnsureAdopted()
+	if errors.Is(err, instanceconfig.ErrManifestNotFound) || errors.Is(err, instanceconfig.ErrNotFound) {
+		return instanceState{missing: true, configuration: adopted.State}
 	}
-	switch document.Service.Type {
-	case DriverID:
-		config, err := decodeMinecraftLaunch(document)
-		if err != nil {
-			return instanceState{document: document, configError: err}
+	if err != nil {
+		state := instanceState{configuration: adopted.State, configError: err}
+		var invalidLocal *instanceconfig.InvalidDocumentError
+		var unsupported *instanceconfig.UnsupportedVersionError
+		var invalidManifest *instanceconfig.InvalidManifestError
+		switch {
+		case errors.As(err, &invalidLocal), errors.As(err, &unsupported):
+			state.configErrors = []rootletinstance.Diagnostic{{Severity: rootletinstance.SeverityError, Code: "invalid-local-configuration", Path: m.instanceStore.Path(), Message: err.Error()}}
+		case errors.As(err, &invalidManifest):
+			state.configErrors = append([]rootletinstance.Diagnostic{}, invalidManifest.Diagnostics...)
+		default:
+			state.configErrors = []rootletinstance.Diagnostic{{Severity: rootletinstance.SeverityError, Code: "adoption-operation-error", Path: filepath.Join(m.root, "instance.toml"), Message: err.Error()}}
 		}
-		state := instanceState{
-			document:    document,
-			stopCommand: "stop",
-			launch: LaunchSummary{
-				Type:            config.Type,
-				Java:            config.Java,
-				JavaRuntime:     config.JavaRuntime,
-				JavaVersion:     config.JavaVersion,
-				InitialMemory:   config.InitialMemory,
-				MaximumMemory:   config.MaximumMemory,
-				JVMArgs:         nonNilStrings(config.JVMArgs),
-				ServerArgs:      nonNilStrings(config.ServerArgs),
-				ResolvedCommand: []string{},
-			},
+		return state
+	}
+	document, configuration := adopted.Document, adopted.State
+	process := document.Definition.Process
+	state := instanceState{
+		document:      document,
+		configuration: configuration,
+		stopPolicy:    process.Stop,
+		minecraftKind: document.Definition.Kind == DriverID,
+		launch: LaunchSummary{
+			Type:            process.Family,
+			JVMArgs:         []string{},
+			ServerArgs:      processArgs(process),
+			ResolvedCommand: []string{},
+			Warnings:        []string{},
+		},
+	}
+	if process.Java != nil {
+		if document.Definition.Setup.Mode == rootletinstance.SetupManaged {
+			state.launch.Type = "managed"
+		} else {
+			state.launch.Type = process.Java.Mode
 		}
-		resolved, err := resolveMinecraftConfigWithInventoryForOS(ctx, m.root, config, runtime.GOOS, m.localJavaRuntimeInventory())
-		if err != nil {
-			state.launchError = err
-			return state
+		state.launch.JVMArgs = append([]string{}, process.Java.JVMArgs...)
+		state.launch.InitialMemory = valueOfString(process.Java.InitialHeap)
+		state.launch.MaximumMemory = valueOfString(process.Java.MaximumHeap)
+		if process.Java.MinimumVersion != nil {
+			state.launch.JavaVersion = *process.Java.MinimumVersion
 		}
-		state.spec = resolved.Spec
-		state.target = resolved.Target
-		state.launch.Ready = true
+		if providerMajor, err := lockedVanillaJavaMajor(document.Definition, document.Local); err == nil && providerMajor != nil && state.launch.JavaVersion < *providerMajor {
+			state.launch.JavaVersion = *providerMajor
+		}
+		if document.Local.Java != nil {
+			state.launch.JavaRuntimeSelection = document.Local.Java.Runtime
+			state.launch.JavaRuntime = document.Local.Java.Runtime
+		}
+	}
+	resolved, err := resolveInstanceDefinitionWithInventoryForOS(ctx, m.root, document.Definition, document.Local, runtime.GOOS, m.localJavaRuntimeInventory())
+	if err != nil {
+		state.launchError = err
+		return state
+	}
+	state.spec = resolved.Spec
+	state.target = resolved.Target
+	state.launch.Ready = true
+	state.launch.Target = resolved.Target
+	state.launch.Warnings = append([]string{}, resolved.Warnings...)
+	state.launch.ResolvedCommand = append([]string{resolved.Spec.Command}, resolved.Spec.Args...)
+	if resolved.Java != nil {
 		state.launch.Java = resolved.Spec.Command
 		state.launch.JavaRuntime = resolved.Java.ID
 		state.launch.JavaSource = resolved.Java.Source
 		state.launch.JavaVendor = resolved.Java.Vendor
 		state.launch.JavaRuntimeVersion = resolved.Java.Version
-		state.launch.Target = resolved.Target
-		state.launch.ResolvedCommand = append([]string{resolved.Spec.Command}, resolved.Spec.Args...)
-		return state
-	case CustomDriverID:
-		config, err := decodeCustomLaunch(document)
-		if err != nil {
-			return instanceState{document: document, configError: err}
-		}
-		state := instanceState{
-			document:    document,
-			stopCommand: config.StopCommand,
-			launch: LaunchSummary{
-				Type:            "process",
-				JVMArgs:         []string{},
-				ServerArgs:      nonNilStrings(config.Args),
-				Target:          config.Command,
-				ResolvedCommand: []string{},
-			},
-		}
-		resolved, err := resolveCustomLaunch(m.root, config)
-		if err != nil {
-			state.launchError = err
-			return state
-		}
-		state.spec = resolved.Spec
-		state.target = resolved.Target
-		state.launch.Ready = true
-		state.launch.ResolvedCommand = append([]string{resolved.Spec.Command}, resolved.Spec.Args...)
-		return state
+	}
+	return state
+}
+
+func processArgs(process rootletinstance.Process) []string {
+	switch process.Family {
+	case rootletinstance.FamilyJava:
+		return append([]string{}, process.Java.Args...)
+	case rootletinstance.FamilyScript:
+		return append([]string{}, process.Script.Args...)
+	case rootletinstance.FamilyExec:
+		return append([]string{}, process.Exec.Args...)
 	default:
-		return instanceState{document: document}
+		return []string{}
 	}
 }
 
@@ -422,6 +448,13 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func stringPointerIfSet(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func nonNilStrings(values []string) []string {

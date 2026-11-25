@@ -8,7 +8,7 @@ frontend:
 	cd web && npm ci && npm run build
 
 test:
-	cd web && npm ci && npm run check && npm run build
+	cd web && npm ci && npm test && npm run check && npm run build
 	go test ./...
 
 clean:

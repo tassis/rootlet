@@ -1,0 +1,131 @@
+version: 1
+plan: .ramblings/plans/2026-11-23-instance-import-local-state.md
+status: completed
+active_task: null
+updated_at: "2026-11-23"
+execution_authorization: owner_authorized_implementation_no_publication
+next_action: "Implementation plan complete; review the uncommitted diff and archive the work unit when desired."
+parent_mission: null
+parent_phase: null
+locked_decisions:
+  - instance_toml_is_import_export_only
+  - rootlet_instance_json_is_runtime_and_edit_source_of_truth
+  - no_rootlet_toml_compatibility_or_migration
+  - unknown_portable_fields_warn_and_are_not_persisted
+  - invalid_local_json_never_falls_back_or_auto_repairs
+  - reimport_replaces_definition_and_preserves_only_typed_local_state
+  - windows_script_execution_out_of_scope_but_targets_round_trip
+  - start_and_configuration_mutations_share_one_manager_transaction_gate
+  - invalid_import_preview_is_a_typed_successful_response
+  - export_overwrite_guards_local_and_destination_revisions
+  - revision_guards_pair_existence_with_content_hash
+  - configuration_put_writes_complete_definition_and_family_applicable_local_state
+tasks:
+  - id: contract-01
+    title: Freeze normalized model parser exporter and fixtures
+    status: completed
+    depends_on: []
+    evidence:
+      - "Added internal/instance normalized definition, process-family, stop-policy, local-state, and stable diagnostic types with explicit nullable JSON fields."
+      - "Added the instance.toml parser/exporter beside the legacy rootlet.toml API; parser materializes only schema defaults, reports deterministic code/path diagnostics, warns on unknown fields, and canonical export omits defaults/local state."
+      - "Added valid, invalid, warning, nested type-error, path, heap, exact-argv, tagged-union, stop-policy, and canonical round-trip fixtures for Java, script, and exec families."
+      - "Oracle review confirmed contract-01 ready after schema-aware type preflight, global diagnostic ordering, normalized-union validation, and removal of restrictions not present in the brief."
+      - "Verification passed: go test ./internal/instance ./internal/manifest; go test ./internal/manifest -run 'Test.*(Path|Warning|Process|Stop|Export)'; go test ./...; git diff --check."
+    remaining: []
+  - id: storage-02
+    title: Add atomic local configuration storage
+    status: completed
+    depends_on: [contract-01]
+    evidence:
+      - "Added strict formatVersion 1 local documents with complete normalized definition/local shape, explicit-null enforcement, family-applicable Java local state, and controlled unsupported-version dispatch."
+      - "Added existence-plus-content-revision states, typed not-found/conflict/invalid/unsupported/path errors, and exact .rootlet/instance.json recovery paths."
+      - "Added atomic 0600 writes under a created 0700 real .rootlet directory, existing-mode preservation, parent/final symlink refusal, file and directory durability, and platform-specific Windows replacement behavior."
+      - "Added process-wide canonical-path transaction locks, including case folding on Windows/macOS, with concurrent two-store create/update evidence and race-detector coverage."
+      - "Injected create/chmod/write/sync/close/replace failures preserve prior bytes; malformed, unsupported, incomplete, unknown-field, and inapplicable-local files remain unchanged."
+      - "Oracle review confirmed storage-02 ready under the trusted-root/non-sandbox contract."
+      - "Verification passed: go test ./internal/instanceconfig; targeted Atomic/Conflict/Permissions/Symlink/Malformed/Version tests; go test -race ./internal/instanceconfig; go test ./...; Windows test-binary compilation; git diff --check."
+    remaining: []
+  - id: import-03
+    title: Implement preview import re-import and export services
+    status: completed
+    depends_on: [contract-01, storage-02]
+    evidence:
+      - "Added side-effect-free managed-root and uploaded TOML preview with normalized definitions, separately surfaced diagnostics/warnings, source revision, local revision, and typed preservation summaries."
+      - "Added guarded confirmation that reparses exact bytes, maps source deletion/change to conflict, rejects stale local state, requires explicit replacement, and never writes on invalid initial import or re-import."
+      - "Implemented Java-to-Java runtime preservation, Java-to-script/exec clearing, and non-Java-to-Java auto initialization under one local-store transaction."
+      - "Added canonical export preview and confirmed overwrite guarded by both local and destination existence/revision, with no local metadata/runtime leakage and unchanged local authority."
+      - "Added descriptor-backed regular-file reads, source/destination symlink refusal, same-directory atomic export, mode preservation, 0600 creation, durability, and injected failure cleanup/preservation evidence."
+      - "Tests cover root/upload source races and deletion, malformed local JSON across preview/confirm/export, replacement confirmation, warning acceptance, all preservation transitions, destination create/change/delete races, export round-trip, and concurrent/race behavior."
+      - "Oracle review confirmed import-03 ready under the trusted-root/non-sandbox contract."
+      - "Verification passed: targeted Import/Reimport/Preserve/Export tests; go test -race ./internal/instanceconfig; go test ./...; Windows instanceconfig test-binary compilation; git diff --check."
+    remaining: []
+  - id: runtime-04
+    title: Move launch readiness and stop behavior to local JSON
+    status: completed
+    depends_on: [contract-01, storage-02, import-03]
+    evidence:
+      - "Start, readiness, legacy settings edits, import confirmation, export overwrite, and Stop now use .rootlet/instance.json; a test mutates instance.toml after local creation and proves Start ignores it."
+      - "Added normalized Java, exec, and Unix script resolution with exact Java argv ordering, explicit-runtime minimum warnings, path/bare exec handling, executable readiness, BOM/LF/CRLF shebang support, and explicit Windows script blockers."
+      - "Added deterministic script discovery for ranked Unix candidates, lexical executable .sh fallbacks, portable .bat candidates, symlink rejection, and explicit-confirmation-only Manager discovery."
+      - "Manager now snapshots stop policy and Minecraft kind at successful Start, uses Unix process groups, supports stdin/terminate/kill cleanup, rejects RCON-only ownership, and stops an owned child even after local JSON corruption."
+      - "Manager-owned mutation gate serializes Start, local updates, import confirm, and export overwrite with documented instanceMu-before-mu lock order and concurrency coverage."
+      - "Readiness distinguishes missing/importable, malformed local, committed-but-blocked, and ready states; Minecraft capabilities and RCON behavior derive from kind rather than Java family."
+      - "Oracle final review reported runtime-04 ready after ownership, identity preservation, Windows fallback, executability, capability, gate, and process-group fixes."
+      - "Verification passed: targeted Local/Readiness/Launch/Script/Stop/ConfigurationError tests; go test ./...; go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app; Windows minecraft and app test-binary compilation; git diff --check."
+    remaining: []
+  - id: api-05
+    title: Expose configuration import and export APIs
+    status: completed
+    depends_on: [import-03, runtime-04]
+    evidence:
+      - "Replaced /api/v1/instance/settings with typed GET/PUT /api/v1/instance/configuration; absent and malformed local files return recoverable 200 shapes with exact path, raw revision, and diagnostics."
+      - "Added strict root/upload import preview and confirm APIs with typed 200 invalid previews, host readiness, source/local revision guards, offline replacement locking, and Java local-state preservation summaries."
+      - "Added canonical export preview/download payload and confirmed overwrite API with local/destination existence-plus-revision guards, cancellation validation, and no local runtime metadata leakage."
+      - "Expanded /api/v1/instance with separate local configuration and portable import states, typed diagnostics/warnings, revisions, import availability, and kind-derived readiness without conflating local JSON with instance.toml."
+      - "Kept 2 MiB request limits and same-origin mutation protection; remapped Huma schema validation to 400 and mapped stale/online/malformed-local conflicts to 409 and filesystem path failures to 500."
+      - "OpenAPI exposes configuration/import/export routes with source enums and revision constraints and no longer contains /api/v1/instance/settings."
+      - "API tests cover absent/create/update, malformed local recovery, managed-root import, upload re-import, invalid preview, replacement confirmation, missing-source diagnostics, export cancellation/race, local-only setup, and OpenAPI route removal."
+      - "Oracle final review reported api-05 ready after typed preview recovery retained source parse/revision data and combined missing-source plus malformed-local diagnostics."
+      - "Verification passed: targeted Configuration/Import/Export/Instance/OpenAPI tests; go test ./...; go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app; Windows app test-binary compilation; git diff --check."
+    remaining: []
+  - id: frontend-contract-06
+    title: Replace frontend API and shared state contracts
+    status: completed
+    depends_on: [api-05]
+    evidence:
+      - "Added discriminated Java/script/exec process, stop-policy, local-state, diagnostics, configuration, import preview/confirmation, preservation, and export TypeScript contracts matching Go JSON."
+      - "Replaced frontend legacy settings routes/functions/types with configuration get/save, import preview/confirm, export preview/overwrite, and Blob-based instance.toml download helpers."
+      - "Replaced manifest/driver/launch setup actions with import/configuration/export/server/eula/rcon; Go readiness actions and frontend routing now agree."
+      - "Layout routes instance actions explicitly to /instance?action=... without writing or starting; Quick Setup now only owns server, EULA, and RCON operations."
+      - "Start is enabled only for offline, valid committed configuration with backend launch readiness; Stop is tied to an owned PID and remains available during configuration errors."
+      - "Removed frontend references to MinecraftLaunchSettings, CustomLaunchSettings, instanceSettings, /api/v1/instance/settings, rootlet.toml, and legacy setup actions."
+      - "Svelte documentation workflow covered runes, props, bindings, state management, aliases, and TypeScript. Autofixer reports no issues/suggestions for changed instance/setup components; layout reports only the existing conditional writable-store suggestion, retained because the shared context contract consumed by multiple components requires Writable stores."
+      - "Oracle review confirmed frontend-contract-06 ready; the minimal normalized Instance view is valid scaffolding for Task 7."
+      - "Verification passed: npm run check with zero diagnostics; npm run build static SPA; go test ./...; git diff --check."
+    remaining: []
+  - id: frontend-ui-07
+    title: Build import export and local editing UI
+    status: completed
+    depends_on: [frontend-contract-06]
+    evidence:
+      - "Added one explicit Import/Re-import/Export dialog with managed-root and browser-upload previews, normalized identity/family/target/stop summaries, diagnostics/warnings/readiness/preservation, offline confirmation gates, guarded overwrite, Blob download, race reload, and reset destructive confirmations after every re-preview."
+      - "Built InstanceConfiguration as a complete Java/script/exec and stop-policy editor with local Java runtime selection, exact JSON-array argv editing, committed resolved command/readiness display, offline fieldset locking, revision-conflict reload, dirty navigation cleanup, and malformed-local manual recovery with exact path/diagnostics and no configuration-dependent actions."
+      - "Added deterministic script candidate discovery API/UI for local-only setup; browser QA found and fixed Huma object-nullability so non-Java local state writes java:null, with a regression API test."
+      - "Browser matrix used disposable managed roots and demonstrated managed-root import with no preview write, uploaded import, three invalid disabled previews, committed-but-blocked state, local edit ignoring later TOML changes, supported and unsupported Unix script resolution with exact argv, Java preservation and Java-to-script clearing, online confirmation lock, malformed JSON recovery, portable-only export download/overwrite, destination race conflict/re-preview, and explicit-candidate local-only Quick Setup without creating TOML."
+      - "Disk inspection confirmed local instance.json creation and Java local-state transitions, canonical export without formatVersion/runtime/local data, destination race preservation followed by atomic overwrite, and local-only Quick Setup producing instance.json with no instance.toml. Browser consoles were empty and desktop/mobile accessibility snapshots remained usable."
+      - "Svelte autofixer reports no issues or suggestions for InstanceManifestDialog, InstanceConfiguration, and the Instance route. Verification passed: npm run check; npm run build; make test; go test ./...; git diff --check."
+      - "Oracle initially identified malformed recovery, Java mode, argv, offline-lock, and conflict-reload gaps; all were corrected, and final review returned APPROVE with no acceptance blocker."
+    remaining: []
+  - id: close-08
+    title: Remove legacy behavior document and verify the cutover
+    status: completed
+    depends_on: [frontend-ui-07]
+    evidence:
+      - "Deleted the superseded portable-manifest parser/writer, legacy Java/custom launch resolvers, legacy instance settings manager API/DTOs, and their dedicated tests; reduced launch.go to normalized runtime shared contracts and path helpers."
+      - "Rewrote remaining manager/RCON/API tests around normalized local configuration, renamed the neutral configuration lock error, removed the duplicate Instance.manifest response/frontend field, and renamed the normalized Svelte editor to InstanceConfiguration."
+      - "README now documents explicit instance.toml Import/Re-import/Export, .rootlet/instance.json runtime/edit authority, local Java selection and preservation, malformed-local manual recovery, canonical export safeguards, validated Unix shebang execution, executable launches, and unsupported Windows script execution."
+      - "Marked the old launch-driver brief superseded and removed the obsolete deepwork Java-runtime document; source searches find no live rootlet.toml, flat service/launch tables, portable java_runtime, legacy settings/resolver symbols, or old frontend contracts. The only old route literal retained is the OpenAPI negative regression assertion required by the plan."
+      - "Verification passed: focused manifest/instance/instanceconfig/minecraft/app suites; go test ./...; go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app; make test; npm run check/build; Windows app test-binary compilation; Svelte autofixer with no issues/suggestions; git diff --check."
+      - "Task 7 browser acceptance evidence remains current for import, upload, invalid preview, blocked launch, local editing, scripts, re-import preservation, malformed recovery, export race/download/overwrite, online lock, and local-only Quick Setup."
+      - "Oracle reviewed the final cutover, requested two README semantic corrections, and returned APPROVE after Stop snapshot and validated shebang-interpreter wording were corrected."
+    remaining: []

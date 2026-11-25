@@ -4,18 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
-	"strconv"
 	"strings"
 	"testing"
 
+	rootletinstance "github.com/tassis/rootlet/internal/instance"
+	"github.com/tassis/rootlet/internal/instanceconfig"
 	runtimejava "github.com/tassis/rootlet/internal/java"
 	"github.com/tassis/rootlet/internal/minecraft"
+	managedprovider "github.com/tassis/rootlet/internal/minecraft/managed"
 	rootsettings "github.com/tassis/rootlet/internal/settings"
 )
 
@@ -38,6 +40,7 @@ func TestApplicationServesAPIAndFrontend(t *testing.T) {
 		{path: "/api/v1/instance", contentType: "application/json", body: `"configured":false`},
 		{path: "/api/v1/settings", contentType: "application/json", body: `"usesDefault":true`},
 		{path: "/api/v1/instance/runtime", contentType: "application/json", body: `"status":"offline"`},
+		{path: "/api/v1/instance/script-candidates", contentType: "application/json", body: `"candidates":[]`},
 		{path: "/api/v1/instance/logs?after=0", contentType: "application/json", body: `"cursor":0`},
 		{path: "/", contentType: "text/html", body: "data-sveltekit-preload-data"},
 	} {
@@ -154,136 +157,386 @@ func TestApplicationSplitsInstanceRuntimeAndLogs(t *testing.T) {
 	}
 }
 
-func TestInstanceAPIExposesManifestAndSavesLocalOverrides(t *testing.T) {
+func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 	root := t.TempDir()
-	javaName := "java"
-	if runtime.GOOS == "windows" {
-		javaName = "java.exe"
+	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte(testExternalManifest("server")), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	java := filepath.Join(root, "runtime", "java", "bin", javaName)
-	if err := os.MkdirAll(filepath.Dir(java), 0o700); err != nil {
-		t.Fatalf("create Java directory: %v", err)
-	}
-	if err := os.WriteFile(java, []byte("fake"), 0o700); err != nil {
-		t.Fatalf("write Java runtime: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "server.jar"), []byte("jar"), 0o600); err != nil {
-		t.Fatalf("write server JAR: %v", err)
-	}
-	manifest := `schema_version = 1
-[service]
-name = "API Pack"
-type = "minecraft-java"
-[launch]
-type = "jar"
-java = ` + strconv.Quote(java) + `
-jar = "server.jar"
-initial_memory = "1G"
-maximum_memory = "4G"
-`
-	if err := os.WriteFile(filepath.Join(root, "rootlet.toml"), []byte(manifest), 0o600); err != nil {
-		t.Fatalf("write rootlet.toml: %v", err)
-	}
-
 	manager, err := minecraft.NewManager(root)
 	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
+		t.Fatal(err)
 	}
 	handler, err := New(manager, "test")
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatal(err)
 	}
-
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil)
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"configured":true`) || !strings.Contains(response.Body.String(), `"id":"minecraft-java"`) {
-		t.Fatalf("GET instance status/body = %d/%s", response.Code, response.Body.String())
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET instance = %d/%s", response.Code, response.Body.String())
 	}
-
-	settingsRequest := httptest.NewRequest(http.MethodGet, "/api/v1/instance/settings", nil)
-	settingsResponse := httptest.NewRecorder()
-	handler.ServeHTTP(settingsResponse, settingsRequest)
-	if settingsResponse.Code != http.StatusOK {
-		t.Fatalf("GET instance settings status/body = %d/%s", settingsResponse.Code, settingsResponse.Body.String())
+	var instance minecraft.InstanceSnapshot
+	if err := json.Unmarshal(response.Body.Bytes(), &instance); err != nil || instance.Initialization.State != "manifest-detected" || !instance.Initialization.ManifestValid || instance.Configuration.Exists {
+		t.Fatalf("detected instance = %#v, %v", instance, err)
 	}
-	var settings minecraft.InstanceSettings
-	if err := json.Unmarshal(settingsResponse.Body.Bytes(), &settings); err != nil {
-		t.Fatalf("decode instance settings: %v", err)
+	if _, err := os.Stat(filepath.Join(root, instanceconfig.DirectoryName, instanceconfig.FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("detection wrote local authority: %v", err)
 	}
-	settings.Minecraft.InitialMemory = "2G"
-	settings.Minecraft.MaximumMemory = "8G"
-	payload, err := json.Marshal(minecraft.InstanceSettingsUpdate{
-		Driver:    settings.Driver,
-		Minecraft: settings.Minecraft,
-		Revision:  settings.Revision,
+	imported := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"source": "root"})
+	if imported.Code != http.StatusOK {
+		t.Fatalf("root bootstrap = %d/%s", imported.Code, imported.Body.String())
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance?inspectManifest=true", nil))
+	if err := json.Unmarshal(response.Body.Bytes(), &instance); err != nil || instance.Initialization.State != "ready" || !instance.Initialization.ManifestExists || !instance.Initialization.ManifestValid || !instance.Configuration.Exists {
+		t.Fatalf("re-detected initialized instance = %#v, %v", instance, err)
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance/configuration", nil))
+	var configuration minecraft.ConfigurationSnapshot
+	if err := json.Unmarshal(response.Body.Bytes(), &configuration); err != nil {
+		t.Fatal(err)
+	}
+	if configuration.State != minecraft.ConfigurationValid || !configuration.Exists || configuration.Revision == nil || configuration.Definition.Process.Exec.Command != "server" {
+		t.Fatalf("configuration = %#v", configuration)
+	}
+	name := "Operator Name"
+	configuration.Definition.Name = &name
+	configuration.Definition.Process.Exec.Args = []string{"--foreground"}
+	update := minecraft.ConfigurationUpdate{ExpectedExists: true, Revision: configuration.Revision, Definition: *configuration.Definition, Local: *configuration.Local}
+	updated := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", update)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"Operator Name"`) || !strings.Contains(updated.Body.String(), `"--foreground"`) {
+		t.Fatalf("PUT configuration = %d/%s", updated.Code, updated.Body.String())
+	}
+	var current minecraft.ConfigurationSnapshot
+	if err := json.Unmarshal(updated.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	current.Definition.Kind = "different-kind"
+	forbidden := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", minecraft.ConfigurationUpdate{
+		ExpectedExists: true, Revision: current.Revision, Definition: *current.Definition, Local: *current.Local,
 	})
-	if err != nil {
-		t.Fatalf("encode instance settings: %v", err)
-	}
-	updateRequest := httptest.NewRequest(http.MethodPut, "/api/v1/instance/settings", strings.NewReader(string(payload)))
-	updateRequest.Header.Set("Content-Type", "application/json")
-	updateResponse := httptest.NewRecorder()
-	handler.ServeHTTP(updateResponse, updateRequest)
-	if updateResponse.Code != http.StatusOK || !strings.Contains(updateResponse.Body.String(), `"initialMemory":"2G"`) {
-		t.Fatalf("PUT instance settings status/body = %d/%s", updateResponse.Code, updateResponse.Body.String())
+	if forbidden.Code != http.StatusConflict {
+		t.Fatalf("identity PUT = %d/%s", forbidden.Code, forbidden.Body.String())
 	}
 }
 
-func TestInstanceSettingsAPICreatesDefaultMinecraftManifest(t *testing.T) {
-	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+func TestInstanceBootstrapUploadIsUninitializedOnly(t *testing.T) {
+	manager, err := minecraft.NewManager(t.TempDir())
 	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
+		t.Fatal(err)
 	}
 	handler, err := New(manager, "test")
 	if err != nil {
-		t.Fatalf("New() error = %v", err)
+		t.Fatal(err)
 	}
+	first := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"content": testExternalManifest("uploaded")})
+	if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"state":"valid"`) {
+		t.Fatalf("bootstrap = %d/%s", first.Code, first.Body.String())
+	}
+	second := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"content": testExternalManifest("replacement")})
+	if second.Code != http.StatusConflict {
+		t.Fatalf("second bootstrap = %d/%s", second.Code, second.Body.String())
+	}
+	removed := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/import/preview", map[string]any{"source": "root"})
+	if removed.Code != http.StatusNotFound {
+		t.Fatalf("removed import route = %d/%s", removed.Code, removed.Body.String())
+	}
+}
 
-	settingsRequest := httptest.NewRequest(http.MethodGet, "/api/v1/instance/settings", nil)
-	settingsResponse := httptest.NewRecorder()
-	handler.ServeHTTP(settingsResponse, settingsRequest)
-	if settingsResponse.Code != http.StatusOK {
-		t.Fatalf("GET instance settings status/body = %d/%s", settingsResponse.Code, settingsResponse.Body.String())
+func TestInstanceAPIExposesPendingVanillaDeploymentWithoutProviderURL(t *testing.T) {
+	root := t.TempDir()
+	manager, err := minecraft.NewManager(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var settings minecraft.InstanceSettings
-	if err := json.Unmarshal(settingsResponse.Body.Bytes(), &settings); err != nil {
-		t.Fatalf("decode instance settings: %v", err)
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if settings.Driver != minecraft.DriverID || settings.Minecraft == nil || settings.Minecraft.JavaRuntime != "auto" || settings.Minecraft.Java != "" || settings.Minecraft.Jar != "server.jar" || settings.Minecraft.InitialMemory != "1G" || settings.Minecraft.MaximumMemory != "2G" {
-		t.Fatalf("default settings = %+v", settings)
+	manifest := `schema_version=1
+kind="minecraft-java"
+[setup]
+mode="managed"
+[minecraft]
+version="1.21.1"
+platform="vanilla"
+[process.java]
+jvm_args=[]
+args=["nogui"]
+`
+	bootstrap := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"source": "upload", "content": manifest, "javaRuntime": "system:existing-java"})
+	if bootstrap.Code != http.StatusOK {
+		t.Fatalf("bootstrap = %d/%s", bootstrap.Code, bootstrap.Body.String())
 	}
-	payload, err := json.Marshal(minecraft.InstanceSettingsUpdate{
-		Driver:    settings.Driver,
-		Minecraft: settings.Minecraft,
-		Revision:  settings.Revision,
+	if _, err := os.Stat(filepath.Join(root, "instance.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("guided bootstrap created instance.toml: %v", err)
+	}
+	configurationResponse := httptest.NewRecorder()
+	handler.ServeHTTP(configurationResponse, httptest.NewRequest(http.MethodGet, "/api/v1/instance/configuration", nil))
+	var configuration minecraft.ConfigurationSnapshot
+	if err := json.Unmarshal(configurationResponse.Body.Bytes(), &configuration); err != nil {
+		t.Fatal(err)
+	}
+	if configuration.Local == nil || configuration.Local.Java == nil || configuration.Local.Java.Runtime != "system:existing-java" {
+		t.Fatalf("guided bootstrap Java runtime = %#v, want selected existing runtime", configuration.Local)
+	}
+	configuration.Definition.Process.Java.JVMArgs = []string{"-Drootlet.test=true"}
+	updated := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", minecraft.ConfigurationUpdate{
+		ExpectedExists: true, Revision: configuration.Revision, Definition: *configuration.Definition, Local: *configuration.Local,
 	})
+	if updated.Code != http.StatusOK {
+		t.Fatalf("managed configuration round trip = %d/%s", updated.Code, updated.Body.String())
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, `"deployment":{"state":"pending","mode":"managed","platform":"vanilla","version":"1.21.1"`) {
+		t.Fatalf("GET instance = %d/%s", response.Code, body)
+	}
+	if strings.Contains(body, "providerArtifact") || strings.Contains(body, "piston-") || strings.Contains(body, `"url":`) {
+		t.Fatalf("GET instance leaked provider internals: %s", body)
+	}
+}
+
+func TestInstanceAPISanitizersRemoveHostAndManagedAuthorityDetails(t *testing.T) {
+	snapshot := minecraft.InstanceSnapshot{
+		Root: "/private/instance", Configuration: minecraft.InstanceConfigurationStatus{Path: "/private/instance/.rootlet/instance.json"},
+		Launch: minecraft.LaunchSummary{
+			Java: "/private/java", Target: ".rootlet/cache/setup/sha1-secret", ResolvedCommand: []string{"/private/java", "-jar", "/private/server.jar"}, Error: "failed at /private/staging/file from https://secret.invalid", Warnings: []string{"warning C:\\secret\\java.exe"},
+			JVMArgs:    []string{"-Ddir=/home/alice/My Server", `-Dpath=C:\Program Files\Java`, "-Ddata=/home/使用者/秘密", "--token=supersecret"},
+			ServerArgs: []string{"--url=https://secret.invalid/artifact", "--cache=.rootlet/cache/setup/secret", "nogui"},
+		},
+		Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "blocked", Detail: "failed /private/cache/file"}},
+	}
+	snapshot.Configuration.Diagnostics = []rootletinstance.Diagnostic{{Path: "/private/instance/.rootlet/instance.json", Message: "bad https://secret.invalid at /private/cache"}}
+	sanitized := sanitizedInstance(snapshot)
+	encoded, _ := json.Marshal(sanitized)
+	if strings.Contains(string(encoded), "/private") || strings.Contains(string(encoded), "sha1-secret") || strings.Contains(string(encoded), "secret.invalid") || strings.Contains(string(encoded), `C:\\secret`) || strings.Contains(string(encoded), "Program Files") || strings.Contains(string(encoded), "使用者") || strings.Contains(string(encoded), "supersecret") || strings.Contains(string(encoded), "/home/alice") {
+		t.Fatalf("sanitized instance leaked host paths: %s", encoded)
+	}
+	if sanitized.Launch.ServerArgs[len(sanitized.Launch.ServerArgs)-1] != "nogui" {
+		t.Fatalf("sanitized instance removed safe argument: %#v", sanitized.Launch.ServerArgs)
+	}
+	pending := sanitizedInstance(minecraft.InstanceSnapshot{Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "pending", Detail: "private generated target"}}})
+	if detail := pending.Readiness[0].Detail; detail != "The managed launch command will be generated during preparation." {
+		t.Fatalf("pending launch detail = %q", detail)
+	}
+	generatedJar := ".rootlet/cache/setup/private"
+	localSetup := rootletinstance.LocalSetup{
+		Mode: rootletinstance.SetupManaged,
+		Managed: &rootletinstance.ManagedLocalState{
+			InstallerInput:  rootletinstance.InstallerInput{Source: "provider", ProviderArtifact: &rootletinstance.ProviderArtifact{ID: "vanilla", URL: "https://secret.invalid/server.jar", Integrity: rootletinstance.Integrity{Algorithm: "sha1", Value: strings.Repeat("a", 40)}}},
+			GeneratedLaunch: &rootletinstance.GeneratedLaunch{Mode: "jar", Jar: &generatedJar}, Completed: true,
+		},
+	}
+	local := rootletinstance.LocalState{Setup: localSetup}
+	configuration := sanitizedConfiguration(minecraft.ConfigurationSnapshot{ConfigurationPath: "/private/config", Local: &local, Diagnostics: []rootletinstance.Diagnostic{{Path: "C:\\private\\instance.json", Message: "bad /private/cache and https://secret.invalid"}}})
+	encoded, _ = json.Marshal(configuration)
+	if strings.Contains(string(encoded), "secret.invalid") || strings.Contains(string(encoded), "cache/setup") || strings.Contains(string(encoded), "/private") {
+		t.Fatalf("sanitized configuration leaked managed authority: %s", encoded)
+	}
+	if configuration.Local == nil || configuration.Local.Setup.Mode != rootletinstance.SetupManaged {
+		t.Fatalf("sanitized configuration lost setup mode: %#v", configuration.Local)
+	}
+	if err := startAPIError(errors.New("https://secret.invalid /private/cache"), "Vanilla server preparation failed. Check the Rootlet logs and retry Start."); strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
+		t.Fatalf("start API error leaked internals: %v", err)
+	}
+}
+
+func TestInstanceConfigurationMalformedLocalBlocksManifestFallback(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte(testExternalManifest("manifest-server")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, instanceconfig.DirectoryName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, instanceconfig.DirectoryName, instanceconfig.FileName), []byte(`{broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := minecraft.NewManager(root)
 	if err != nil {
-		t.Fatalf("encode instance settings: %v", err)
+		t.Fatal(err)
 	}
-	updateRequest := httptest.NewRequest(http.MethodPut, "/api/v1/instance/settings", strings.NewReader(string(payload)))
-	updateRequest.Header.Set("Content-Type", "application/json")
-	updateResponse := httptest.NewRecorder()
-	handler.ServeHTTP(updateResponse, updateRequest)
-	if updateResponse.Code != http.StatusOK {
-		t.Fatalf("PUT default instance settings status/body = %d/%s", updateResponse.Code, updateResponse.Body.String())
-	}
-	data, err := os.ReadFile(filepath.Join(root, "rootlet.toml"))
+	handler, err := New(manager, "test")
 	if err != nil {
-		t.Fatalf("read rootlet.toml: %v", err)
+		t.Fatal(err)
 	}
-	for _, expected := range []string{`type = "minecraft-java"`, `type = "jar"`, `java_runtime = "auto"`, `jar = "server.jar"`, `initial_memory = "1G"`, `maximum_memory = "2G"`, `server_args = ["nogui"]`} {
-		if !strings.Contains(string(data), expected) {
-			t.Fatalf("rootlet.toml missing %q:\n%s", expected, data)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance/configuration", nil))
+	var configuration minecraft.ConfigurationSnapshot
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &configuration) != nil {
+		t.Fatalf("GET malformed = %d/%s", response.Code, response.Body.String())
+	}
+	if configuration.State != minecraft.ConfigurationError || !configuration.Exists || configuration.Definition != nil || len(configuration.Diagnostics) != 1 || configuration.Diagnostics[0].Code != "invalid-local-configuration" {
+		t.Fatalf("configuration = %#v", configuration)
+	}
+}
+
+func TestInstanceAPIReportsDetectedManifestDiagnosticsSeparately(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte("schema_version=1\nkind=42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := minecraft.NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil))
+	var instance minecraft.InstanceSnapshot
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &instance) != nil {
+		t.Fatalf("GET invalid manifest = %d/%s", response.Code, response.Body.String())
+	}
+	if instance.Configuration.Exists || instance.Initialization.State != "manifest-detected" || instance.Initialization.ManifestValid || len(instance.Initialization.ManifestDiagnostics) == 0 || instance.Initialization.ManifestDiagnostics[0].Code == "invalid-local-configuration" {
+		t.Fatalf("initialization = %#v", instance.Initialization)
+	}
+}
+
+func TestInstanceExportPreviewOverwriteAndRaceAPI(t *testing.T) {
+	root := t.TempDir()
+	manager, err := minecraft.NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"content": testExternalManifest("server")})
+	if bootstrap.Code != http.StatusOK {
+		t.Fatalf("bootstrap = %d/%s", bootstrap.Code, bootstrap.Body.String())
+	}
+	previewResponse := httptest.NewRecorder()
+	handler.ServeHTTP(previewResponse, httptest.NewRequest(http.MethodGet, "/api/v1/instance/export", nil))
+	var preview instanceExportPreview
+	if previewResponse.Code != http.StatusOK || json.Unmarshal(previewResponse.Body.Bytes(), &preview) != nil {
+		t.Fatalf("export preview = %d/%s", previewResponse.Code, previewResponse.Body.String())
+	}
+	if preview.LocalRevision == "" || preview.DestinationExists || strings.Contains(preview.Content, "formatVersion") || strings.Contains(preview.Content, "local") {
+		t.Fatalf("preview = %#v", preview)
+	}
+	overwrite := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/export", map[string]any{
+		"localRevision": preview.LocalRevision, "expectedDestinationExists": false, "destinationRevision": nil, "confirmOverwrite": true,
+	})
+	if overwrite.Code != http.StatusOK {
+		t.Fatalf("overwrite = %d/%s", overwrite.Code, overwrite.Body.String())
+	}
+	var written instanceExportPreview
+	if err := json.Unmarshal(overwrite.Body.Bytes(), &written); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	race := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/export", map[string]any{
+		"localRevision": written.LocalRevision, "expectedDestinationExists": true, "destinationRevision": written.DestinationRevision, "confirmOverwrite": true,
+	})
+	if race.Code != http.StatusConflict {
+		t.Fatalf("stale overwrite = %d/%s", race.Code, race.Body.String())
+	}
+}
+
+func TestOpenAPIExposesBootstrapConfigurationExportAndNoReimport(t *testing.T) {
+	manager, err := minecraft.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	body := response.Body.String()
+	for _, path := range []string{"/api/v1/instance/configuration", "/api/v1/instance/bootstrap", "/api/v1/instance/export", "/api/v1/instance/prepare", "/api/v1/minecraft/versions"} {
+		if !strings.Contains(body, path) {
+			t.Fatalf("OpenAPI missing %s", path)
 		}
 	}
-	if strings.Contains(string(data), "java_version = 0") {
-		t.Fatalf("rootlet.toml persisted an unset Java version:\n%s", data)
+	for _, removed := range []string{"/api/v1/instance/import/preview", "/api/v1/instance/import/confirm", "confirmReplace", "preservation"} {
+		if strings.Contains(body, removed) {
+			t.Fatalf("OpenAPI still contains %s", removed)
+		}
 	}
-	if strings.Contains(string(data), "\njava = ") {
-		t.Fatalf("rootlet.toml persisted a raw Java executable:\n%s", data)
+}
+
+func TestMinecraftVersionsAPIUsesMojangCatalogAndSanitizesFailure(t *testing.T) {
+	manager, err := minecraft.NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
+	manager.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body := `{"latest":{"release":"1.21.4"},"versions":[{"id":"1.21.4","type":"release"},{"id":"25w01a","type":"snapshot"}]}`
+		return appResponse(http.StatusOK, "application/json", body), nil
+	}))})
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/minecraft/versions", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"latestRelease":"1.21.4"`) || !strings.Contains(response.Body.String(), `"versions":["1.21.4"]`) || strings.Contains(response.Body.String(), "25w01a") {
+		t.Fatalf("catalog response = %d/%s", response.Code, response.Body.String())
+	}
+
+	manager.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return appResponse(http.StatusBadGateway, "text/plain", "secret upstream body"), nil
+	}))})
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/minecraft/versions", nil))
+	if response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "secret") {
+		t.Fatalf("catalog failure = %d/%s", response.Code, response.Body.String())
+	}
+}
+
+func TestPrepareAPILeavesRuntimeOfflineAndDoesNotStartProcess(t *testing.T) {
+	root := t.TempDir()
+	manager, err := minecraft.NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(manager, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/bootstrap", map[string]any{"source": "upload", "content": testExternalManifest("definitely-do-not-run")})
+	if bootstrap.Code != http.StatusOK {
+		t.Fatalf("bootstrap = %d/%s", bootstrap.Code, bootstrap.Body.String())
+	}
+	prepared := performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/prepare", nil)
+	if prepared.Code != http.StatusOK || !strings.Contains(prepared.Body.String(), "instance prepared") {
+		t.Fatalf("prepare = %d/%s", prepared.Code, prepared.Body.String())
+	}
+	runtime := manager.Runtime()
+	if runtime.Status != "offline" || runtime.PID != 0 {
+		t.Fatalf("runtime after prepare = %#v", runtime)
+	}
+	if runtime.Preparation == nil || runtime.Preparation.State != "succeeded" || runtime.Preparation.Percent != 100 {
+		t.Fatalf("runtime preparation after prepare = %#v", runtime.Preparation)
+	}
+	runtimeResponse := performJSONRequest(t, handler, http.MethodGet, "/api/v1/instance/runtime", nil)
+	if runtimeResponse.Code != http.StatusOK || !strings.Contains(runtimeResponse.Body.String(), `"preparation":{"attempt":1,"state":"succeeded"`) || !strings.Contains(runtimeResponse.Body.String(), `"percent":100`) {
+		t.Fatalf("runtime progress response = %d/%s", runtimeResponse.Code, runtimeResponse.Body.String())
+	}
+}
+
+func testExternalManifest(command string) string {
+	return `schema_version=1
+kind="generic-server"
+[setup]
+mode="external"
+[process.exec]
+command="` + command + `"
+args=[]
+[process.stop]
+method="kill"
+`
 }
 
 func TestApplicationServesSPAFallbackAndRejectsMissingKitAsset(t *testing.T) {
@@ -599,18 +852,7 @@ func TestInstanceResolutionUsesSharedLocalInventoryWithoutAPIEnrichment(t *testi
 	if err := os.WriteFile(filepath.Join(root, "server.jar"), []byte("jar"), 0o600); err != nil {
 		t.Fatalf("write server.jar: %v", err)
 	}
-	manifest := `schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-java_runtime = "auto"
-java_version = 21
-jar = "server.jar"
-`
-	if err := os.WriteFile(filepath.Join(root, "rootlet.toml"), []byte(manifest), 0o600); err != nil {
-		t.Fatalf("write rootlet.toml: %v", err)
-	}
+	writeLocalJavaInstance(t, root, "auto", 21)
 	manager, err := minecraft.NewManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
@@ -630,7 +872,7 @@ jar = "server.jar"
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"java":"/managed/java"`) {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"javaRuntime":"managed:temurin-21"`) || !strings.Contains(response.Body.String(), `"javaRuntimeSelection":"auto"`) || strings.Contains(response.Body.String(), "/managed/java") {
 		t.Fatalf("GET instance status/body = %d/%s", response.Code, response.Body.String())
 	}
 	if service.localCalls != 1 || service.inventoryCalls != 0 {
@@ -672,6 +914,72 @@ func TestJavaRuntimeAPIErrorMappingDoesNotLeakInternals(t *testing.T) {
 				t.Fatalf("response leaked internal error: %s", response.Body.String())
 			}
 		})
+	}
+}
+
+func writeLocalJavaInstance(t *testing.T, root, runtimeID string, minimumVersion int) {
+	t.Helper()
+	kind := minecraft.DriverID
+	jar := "server.jar"
+	stop := "stop"
+	timeout := 30
+	initial := "1G"
+	maximum := "4G"
+	java := &rootletinstance.JavaProcess{
+		Mode: "jar", InitialHeap: &initial, MaximumHeap: &maximum, JVMArgs: []string{}, Jar: &jar, Args: []string{},
+	}
+	if minimumVersion > 0 {
+		java.MinimumVersion = &minimumVersion
+	}
+	definition := rootletinstance.Definition{
+		Kind:  kind,
+		Setup: rootletinstance.Setup{Mode: rootletinstance.SetupExternal, External: &rootletinstance.ExternalSetup{}},
+		Process: rootletinstance.Process{
+			Family: rootletinstance.FamilyJava, Java: java,
+			Stop: rootletinstance.StopPolicy{Method: "stdin", Command: &stop, TimeoutSeconds: &timeout},
+		},
+	}
+	store, err := instanceconfig.New(root)
+	if err != nil {
+		t.Fatalf("instanceconfig.New() error = %v", err)
+	}
+	if _, err := store.Save(instanceconfig.Document{
+		FormatVersion: instanceconfig.FormatVersion,
+		Definition:    definition,
+		Local: rootletinstance.LocalState{
+			Java:  &rootletinstance.JavaLocalState{Runtime: runtimeID},
+			Setup: rootletinstance.LocalSetup{Mode: rootletinstance.SetupExternal, External: &rootletinstance.ExternalLocalState{}},
+		},
+	}, instanceconfig.State{}); err != nil {
+		t.Fatalf("save local Java instance: %v", err)
+	}
+}
+
+func performJSONRequest(t *testing.T, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal %s %s body: %v", method, target, err)
+	}
+	request := httptest.NewRequest(method, target, strings.NewReader(string(payload)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+type appRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (roundTrip appRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func appResponse(status int, contentType, body string) *http.Response {
+	return &http.Response{
+		StatusCode:    status,
+		Header:        http.Header{"Content-Type": []string{contentType}},
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
 	}
 }
 

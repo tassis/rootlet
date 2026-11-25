@@ -16,6 +16,7 @@
     FolderCog,
     Globe2,
     KeyRound,
+    ListRestart,
     Play,
     Power,
     RefreshCw,
@@ -27,10 +28,14 @@
     WandSparkles
   } from '@lucide/svelte';
   import QuickSetupDialog from '#components/QuickSetupDialog.svelte';
+  import InstanceOnboarding from '#components/InstanceOnboarding.svelte';
+  import PreparationPreviewDialog from '#components/PreparationPreviewDialog.svelte';
+  import { preserveManifestInspection } from '#lib/instance-refresh.js';
   import {
     getInstance,
     getRuntime,
     getServerLogs,
+    prepareInstance as requestInstancePreparation,
     runServerAction,
     sendServerCommand
   } from '#lib/api/rootlet.ts';
@@ -39,6 +44,7 @@
     fallbackRuntime,
     serverContextKey,
     type Instance,
+    type QuickSetupAction,
     type Runtime,
     type ServerContext,
     type SetupAction
@@ -68,14 +74,20 @@
   const loading = writable(true);
   const actionPending = writable(false);
   const settingsDirty = writable(false);
+  const configurationVersion = writable(0);
   let error = $state('');
-  let setupAction = $state<SetupAction>();
+  let setupAction = $state<QuickSetupAction>();
   let setupOpen = $state(false);
+  let preparationOpen = $state(false);
+  let onboardingVersion = $state(0);
   let logCursor = 0;
   let logGeneration = 0;
   let suppressNextLogReset = false;
-  let runtimeInFlight = false;
-  let instanceInFlight = false;
+  let runtimeRefreshQueued = false;
+  let runtimeRefreshPromise: Promise<void> | undefined;
+  let instanceRefreshQueued = false;
+  let instanceManifestInspectionQueued = false;
+  let instanceRefreshPromise: Promise<void> | undefined;
   let logsInFlight = false;
   let discardDirtyOnNextNavigation = false;
 
@@ -84,37 +96,75 @@
   let activeItem = $derived([...rootletNav, ...driverNav].find((item) => item.id === active) ?? rootletNav[0]);
   let isOnline = $derived($runtime.status === 'online');
   let isRunning = $derived($runtime.status !== 'offline');
-  let isBusy = $derived($runtime.status === 'starting' || $runtime.status === 'stopping');
+  let ownsProcess = $derived(($runtime.pid ?? 0) > 0);
+  let isBusy = $derived($runtime.status === 'preparing' || $runtime.status === 'starting' || $runtime.status === 'stopping');
+  let preparationBlocker = $derived($instance.preparationPlan.find((step) => step.decision === 'blocked'));
+  let canAutoPrepare = $derived(!preparationBlocker && $instance.readiness.some((check) => check.action === 'prepare' && check.state !== 'ready'));
+  let startBlocker = $derived($instance.readiness.find((check) =>
+    !check.optional && ['configuration', 'eula', 'launch'].includes(check.id) && ['blocked', 'missing', 'unknown'].includes(check.state)
+      && !(check.id === 'launch' && canAutoPrepare)
+  ));
+  let canStart = $derived($runtime.status === 'offline' && $instance.configuration.state === 'valid' && ($instance.configured || canAutoPrepare) && !startBlocker && !preparationBlocker);
+  let startDisabledReason = $derived.by(() => {
+    if ($actionPending) return 'Another Instance action is in progress.';
+    if ($runtime.status !== 'offline') return `The Instance is currently ${$runtime.status}.`;
+    if (preparationBlocker) return preparationBlocker.detail;
+    if (startBlocker) return startBlocker.detail || `${startBlocker.label} must be resolved before launch.`;
+    if ((!$instance.configured && !canAutoPrepare) || $instance.configuration.state !== 'valid') return 'Complete the required Instance configuration before launch.';
+    if (canAutoPrepare) return 'Prepare the incomplete Instance, then start it.';
+    return 'Start the Instance. Optional features such as RCON can be configured later.';
+  });
+  let canStop = $derived(ownsProcess && isRunning);
   let showsPlayerMonitor = $derived(($runtime.pid ?? 0) > 0 || isOnline);
-  let contractChecks = $derived($instance.readiness.filter((check) => check.state !== 'inactive'));
+  let contractChecks = $derived($instance.readiness.filter((check) => !check.optional && check.state !== 'inactive'));
   let readyChecks = $derived(contractChecks.filter((check) => check.state === 'ready').length);
   let totalChecks = $derived(contractChecks.length);
   let contractReady = $derived(totalChecks > 0 && readyChecks === totalChecks);
+  let eulaAccepted = $derived($instance.readiness.some((check) => check.id === 'eula' && check.state === 'ready'));
 
-  async function refreshInstance() {
-    if (instanceInFlight) return;
-    instanceInFlight = true;
-    try {
-      instance.set(await getInstance());
-      error = '';
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
-    } finally {
-      instanceInFlight = false;
+  function refreshInstance(inspectManifest = false): Promise<void> {
+    instanceRefreshQueued = true;
+    instanceManifestInspectionQueued ||= inspectManifest;
+    if (!instanceRefreshPromise) {
+      instanceRefreshPromise = (async () => {
+        while (instanceRefreshQueued) {
+          instanceRefreshQueued = false;
+          const inspectQueuedManifest = instanceManifestInspectionQueued;
+          instanceManifestInspectionQueued = false;
+          try {
+            const refreshed = await getInstance(inspectQueuedManifest);
+            const current = get(instance);
+            instance.set(preserveManifestInspection(current, refreshed, inspectQueuedManifest));
+            error = '';
+          } catch (cause) {
+            error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+          }
+        }
+      })().finally(() => {
+        instanceRefreshPromise = undefined;
+      });
     }
+    return instanceRefreshPromise;
   }
 
-  async function refreshRuntime() {
-    if (runtimeInFlight) return;
-    runtimeInFlight = true;
-    try {
-      runtime.set(await getRuntime());
-      error = '';
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
-    } finally {
-      runtimeInFlight = false;
+  function refreshRuntime(): Promise<void> {
+    runtimeRefreshQueued = true;
+    if (!runtimeRefreshPromise) {
+      runtimeRefreshPromise = (async () => {
+        while (runtimeRefreshQueued) {
+          runtimeRefreshQueued = false;
+          try {
+            runtime.set(await getRuntime());
+            error = '';
+          } catch (cause) {
+            error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+          }
+        }
+      })().finally(() => {
+        runtimeRefreshPromise = undefined;
+      });
     }
+    return runtimeRefreshPromise;
   }
 
   async function refreshLogs() {
@@ -159,45 +209,142 @@
   }
 
   function openQuickSetup(action: SetupAction) {
+    if (action === 'initialize') {
+      initializeInstance();
+      return;
+    }
+    if (action === 'import' || action === 'configuration' || action === 'export') {
+      void goto(`/instance?action=${action}`);
+      return;
+    }
+    if (action === 'prepare') {
+      if (isRunning || get(actionPending)) return;
+      preparationOpen = true;
+      return;
+    }
     if (isRunning) return;
+    if (action === 'eula') {
+      void openEulaSetup();
+      return;
+    }
     setupAction = action;
     setupOpen = true;
+  }
+
+  async function openEulaSetup() {
+    await refreshInstance();
+    setupAction = 'eula';
+    setupOpen = true;
+  }
+
+  async function initializeInstance() {
+    await refreshInstance(true);
+    onboardingVersion += 1;
+  }
+
+  function promptForEula() {
+    const current = get(instance);
+    const eula = current.readiness.find((check) => check.id === 'eula');
+    if (eula && eula.state !== 'ready') {
+      void openEulaSetup();
+      return;
+    }
+    if (current.driver.id === 'minecraft-java') {
+      setupAction = 'rcon';
+      setupOpen = true;
+      return;
+    }
+    guideToPreparation();
   }
 
   async function refreshLiveState() {
     await Promise.all([refreshRuntime(), refreshLogs()]);
   }
 
-  async function serverAction(action: 'start' | 'stop') {
-    actionPending.set(true);
+  async function serverAction(action: 'start' | 'stop', reserved = false) {
+    if (!reserved && get(actionPending)) return false;
+    if (!reserved) actionPending.set(true);
+    if (action === 'start') {
+      logGeneration++;
+      logCursor = 0;
+      suppressNextLogReset = true;
+      logs.set([]);
+    }
     try {
       await runServerAction(action);
-      if (action === 'start') {
-        logGeneration++;
-        logCursor = 0;
-        suppressNextLogReset = true;
-        logs.set([]);
-      }
-      await refreshLiveState();
+      await Promise.all([refreshLiveState(), refreshInstance()]);
       return true;
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Server action failed';
+      await Promise.all([refreshRuntime(), refreshInstance()]);
       return false;
     } finally {
       actionPending.set(false);
     }
   }
 
+  async function prepareInstance() {
+    actionPending.set(true);
+    try {
+      const operation = requestInstancePreparation();
+      void refreshRuntime();
+      await operation;
+      await Promise.all([refreshRuntime(), refreshInstance()]);
+      return true;
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'Instance preparation failed';
+      await Promise.all([refreshRuntime(), refreshInstance()]);
+      return false;
+    } finally {
+      actionPending.set(false);
+    }
+  }
+
+  async function quickSetupSaved(action: QuickSetupAction): Promise<QuickSetupAction | undefined> {
+    await refreshInstance();
+    if (action === 'eula') {
+      setupAction = 'rcon';
+      return setupAction;
+    }
+    guideToPreparation();
+    return undefined;
+  }
+
+  async function quickSetupSkipped(action: QuickSetupAction) {
+    setupOpen = false;
+    if (action !== 'rcon') return;
+    await refreshInstance();
+    guideToPreparation();
+  }
+
+  function guideToPreparation() {
+    setupOpen = false;
+    const preparation = $instance.readiness.find((check) => check.action === 'prepare' && check.state !== 'ready');
+    if ($runtime.status === 'offline' && preparation) {
+      preparationOpen = true;
+    }
+  }
+
   async function handlePowerAction() {
     if (isRunning) {
+      if (!canStop) return;
       await serverAction('stop');
       return;
     }
     const discardDirty = get(settingsDirty);
     if (discardDirty && !window.confirm('Discard unsaved setting changes and start the server?')) return;
-    if (!await serverAction('start')) return;
-    discardDirtyOnNextNavigation = discardDirty;
-    await goto('/console');
+    if (get(actionPending)) return;
+    actionPending.set(true);
+    const startPromise = serverAction('start', true);
+    if (page.url.pathname !== '/console') {
+      discardDirtyOnNextNavigation = discardDirty;
+      try {
+        await goto('/console');
+      } catch (cause) {
+        error = cause instanceof Error ? cause.message : 'Unable to open the Console while starting the Instance.';
+      }
+    }
+    await startPromise;
   }
 
   async function sendCommand(command: string) {
@@ -221,8 +368,11 @@
     loading,
     actionPending,
     settingsDirty,
+    configurationVersion,
     refreshAll,
     refreshInstance,
+    initializeInstance,
+    prepareInstance,
     serverAction,
     sendCommand
   };
@@ -233,7 +383,7 @@
       discardDirtyOnNextNavigation = false;
       return;
     }
-    if (from?.url.pathname !== to?.url.pathname && get(settingsDirty)
+    if (`${from?.url.pathname ?? ''}${from?.url.search ?? ''}` !== `${to?.url.pathname ?? ''}${to?.url.search ?? ''}` && get(settingsDirty)
       && !window.confirm('Discard unsaved setting changes?')) {
       cancel();
     }
@@ -260,6 +410,10 @@
 </script>
 
 <svelte:head><title>{$instance.name} | Rootlet</title></svelte:head>
+
+{#key onboardingVersion}
+  <InstanceOnboarding instance={$instance} runtime={$runtime} loading={$loading} restart={onboardingVersion > 0} onRefresh={refreshInstance} onConfigurationSaved={() => configurationVersion.update((value) => value + 1)} onGuidedInitialized={promptForEula} />
+{/key}
 
 <div class="app-shell">
   <header class="topbar">
@@ -320,8 +474,12 @@
           <span><span class="fact-key">PID</span> {$runtime.pid ?? '--'}</span>
           {#each $instance.facts as fact (fact.key)}<span><span class="fact-key">{fact.key}</span> {fact.value}</span>{/each}
         </div>
-        <button class={['power-button', { stop: isRunning }]} disabled={$actionPending || $runtime.status === 'stopping' || (!isRunning && !$instance.configured)} onclick={handlePowerAction}>
-          {#if $runtime.status === 'stopping'}
+        <button class={['power-button', { stop: canStop }]} title={isRunning ? canStop ? 'Stop the Instance' : 'The process is not currently owned by Rootlet.' : startDisabledReason} disabled={$actionPending || $runtime.status === 'stopping' || (isRunning ? !canStop : !canStart)} onclick={handlePowerAction}>
+          {#if $runtime.status === 'preparing'}
+            <RefreshCw size={14} class="spinning" /> Preparing {$runtime.preparation?.percent ?? 0}%
+          {:else if $runtime.status === 'starting'}
+            <RefreshCw size={14} class="spinning" /> Starting
+          {:else if $runtime.status === 'stopping'}
             <RefreshCw size={14} class="spinning" /> Stopping
           {:else if isRunning}
             <Square size={14} fill="currentColor" /> Stop
@@ -363,12 +521,11 @@
           <div class="readiness-label" title="Setup readiness"><CircleGauge size={15} /><span>Setup</span></div>
           <div class="readiness-icons">
             {#each $instance.readiness as check (check.id)}
-              <button
-                type="button"
+              <span
                 class={['readiness-item', check.state]}
                 data-tooltip={`${check.label}${check.detail ? ` · ${check.detail}` : ''}`}
+                role="img"
                 aria-label={`${check.label}: ${check.state}`}
-                aria-disabled="true"
               >
                 {#if check.state === 'ready'}
                   <Check size={13} />
@@ -378,18 +535,21 @@
                   <CircleDashed size={13} />
                 {/if}
                 <span></span>
-              </button>
+              </span>
             {/each}
             {#if $instance.readiness.length === 0}
-              <button type="button" class="readiness-item inactive" data-tooltip="Reading managed root" aria-label="Reading managed root" aria-disabled="true"><CircleDashed size={13} /><span></span></button>
+              <span class="readiness-item inactive" data-tooltip="Reading managed root" role="img" aria-label="Reading managed root"><CircleDashed size={13} /><span></span></span>
             {/if}
           </div>
         </section>
       {:else}
         <section class="info-card instance-card panel-frame">
-          <div class="card-heading">
-            <div><span class="section-label">Configuration checks</span><h2>Setup readiness</h2></div>
-            <span class={['count-badge', { ready: contractReady }]}>{contractReady ? 'READY' : totalChecks > 0 ? `${readyChecks}/${totalChecks}` : '...'}</span>
+            <div class="card-heading">
+              <div><span class="section-label">Configuration checks</span><h2>Setup readiness</h2></div>
+              <div class="readiness-heading-actions">
+                {#if !contractReady}<button type="button" class="restart-wizard" aria-label="Restart setup wizard" title="Restart setup wizard from the beginning" disabled={isRunning || $actionPending} onclick={initializeInstance}><ListRestart size={14} /></button>{/if}
+                <span class={['count-badge', { ready: contractReady }]}>{contractReady ? 'READY' : totalChecks > 0 ? `${readyChecks}/${totalChecks}` : '...'}</span>
+              </div>
           </div>
           <div class="contract-card-body">
             <div class="contract-progress" aria-label={`${readyChecks} of ${totalChecks} contract checks ready`}>
@@ -408,13 +568,13 @@
                     {/if}
                   </div>
                   <div class="contract-step-copy">
-                    <span>Stage {String(index + 1).padStart(2, '0')}</span>
+                    <span>{check.optional ? 'Optional' : `Stage ${String(index + 1).padStart(2, '0')}`}</span>
                     <strong>{check.label}</strong>
                     {#if check.detail}<p>{check.detail}</p>{/if}
                   </div>
                   {#if check.action}
-                    <button class="contract-step-action" type="button" onclick={() => openQuickSetup(check.action!)} title={`${check.state === 'ready' ? 'Review' : 'Quick setup'} ${check.label}`}>
-                      <WandSparkles size={12} /> {check.state === 'ready' ? 'Review' : check.state === 'inactive' ? 'Configure' : 'Set up'}
+                    <button class="contract-step-action" type="button" disabled={check.action === 'prepare' && ($actionPending || isRunning)} onclick={() => openQuickSetup(check.action!)} title={`${check.action === 'initialize' ? 'Initialize' : check.action === 'prepare' ? 'Prepare' : check.action === 'configuration' ? 'Edit' : check.state === 'ready' ? 'Review' : 'Quick setup'} ${check.label}`}>
+                      <WandSparkles size={12} /> {check.action === 'initialize' ? 'Initialize' : check.action === 'prepare' ? $actionPending ? 'Preparing…' : check.state === 'blocked' ? 'Retry' : 'Prepare' : check.action === 'configuration' ? 'Edit' : check.state === 'ready' ? 'Review' : check.state === 'inactive' ? 'Configure' : 'Set up'}
                     </button>
                   {/if}
                 </article>
@@ -438,10 +598,23 @@
   </main>
 </div>
 
-<QuickSetupDialog
-  action={setupAction}
-  open={setupOpen}
-  serverStatus={$runtime.status}
-  onClose={() => (setupOpen = false)}
-  onSaved={refreshInstance}
-/>
+{#if setupOpen && setupAction}
+  <QuickSetupDialog
+    action={setupAction}
+    {eulaAccepted}
+    serverStatus={$runtime.status}
+    onClose={() => (setupOpen = false)}
+    onSaved={quickSetupSaved}
+    onSkipped={quickSetupSkipped}
+  />
+{/if}
+
+{#if preparationOpen}
+  <PreparationPreviewDialog
+    instance={$instance}
+    runtime={$runtime}
+    preparing={$actionPending}
+    onClose={() => (preparationOpen = false)}
+    onPrepare={prepareInstance}
+  />
+{/if}

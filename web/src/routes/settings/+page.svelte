@@ -25,7 +25,7 @@
   } from '#lib/api/rootlet.ts';
   import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
 
-  const { instance, settingsDirty } = getContext<ServerContext>(serverContextKey);
+  const { instance, settingsDirty, refreshInstance } = getContext<ServerContext>(serverContextKey);
 
   let settings = $state<RootletSettingsDocument>();
   let libraryDialog = $state<HTMLDialogElement>();
@@ -59,6 +59,13 @@
     libraryDialog?.showModal();
     void loadInventory();
     if (!catalog) void loadCatalog();
+  }
+
+  function attachRuntimeLibrary(node: HTMLDialogElement) {
+    libraryDialog = node;
+    return () => {
+      if (libraryDialog === node) libraryDialog = undefined;
+    };
   }
 
   function closeRuntimeLibrary() {
@@ -129,7 +136,7 @@
         revision: settings.revision
       }));
       notice = 'Rootlet settings saved. Runtime inventory refreshed from the active directory.';
-      await loadInventory();
+      await Promise.all([loadInventory(), refreshInstance()]);
     } catch (cause) {
       settingsError = cause instanceof Error ? cause.message : 'Unable to save Rootlet settings';
     } finally {
@@ -146,7 +153,7 @@
     try {
       await installJavaRuntime(major);
       installNotice = `Temurin ${major} was downloaded, verified, and installed.`;
-      await loadInventory();
+      await Promise.all([loadInventory(), refreshInstance()]);
     } catch (cause) {
       installError = cause instanceof Error ? cause.message : `Unable to install Temurin ${major}`;
     } finally {
@@ -231,7 +238,7 @@
 </div>
 
 <dialog
-  bind:this={libraryDialog}
+  {@attach attachRuntimeLibrary}
   class="runtime-dialog"
   aria-labelledby="runtime-library-title"
   oncancel={(event) => { if (installing) event.preventDefault(); }}
@@ -318,7 +325,7 @@
               <label>
                 <span>Release line</span>
                 <select bind:value={selectedMajor} disabled={catalogLoading || busy || availableMajors().length === 0}>
-                  {#each availableMajors() as major}
+                  {#each availableMajors() as major (major)}
                     <option value={String(major)}>{releaseLabel(major)}</option>
                   {/each}
                 </select>

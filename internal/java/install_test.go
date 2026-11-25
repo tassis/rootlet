@@ -337,6 +337,52 @@ func TestInstallerInstallsTarGZAndPreservesRuntimeFiles(t *testing.T) {
 	}
 }
 
+func TestInstallerReportsDownloadAndInstallMilestones(t *testing.T) {
+	archive := makeTarGZ(t, []tarFixture{{name: "jdk/bin/java", body: "java", mode: 0o755}})
+	asset := testPackage(21, "runtime.tar.gz", archive)
+	installer := testInstaller(asset, archive, "linux")
+	var updates []ProgressUpdate
+	ctx := WithProgress(context.Background(), func(update ProgressUpdate) {
+		updates = append(updates, update)
+	})
+	if _, err := installer.Install(ctx, t.TempDir(), 21); err != nil {
+		t.Fatal(err)
+	}
+	completed := map[ProgressStage]bool{}
+	for _, update := range updates {
+		if update.State == ProgressCompleted {
+			completed[update.Stage] = true
+		}
+	}
+	for _, stage := range []ProgressStage{ProgressCatalog, ProgressDownload, ProgressExtract, ProgressValidate, ProgressActivate} {
+		if !completed[stage] {
+			t.Fatalf("stage %q did not complete in %#v", stage, updates)
+		}
+	}
+	for _, update := range updates {
+		if update.Stage == ProgressDownload && update.State == ProgressCompleted {
+			if update.Completed != int64(len(archive)) || update.Total != int64(len(archive)) {
+				t.Fatalf("download progress = %#v", update)
+			}
+			return
+		}
+	}
+	t.Fatalf("download completion missing from %#v", updates)
+}
+
+func TestTarExtractionObservesCancellation(t *testing.T) {
+	archive := makeTarGZ(t, []tarFixture{{name: "jdk/bin/java", body: strings.Repeat("x", 1024), mode: 0o755}})
+	archivePath := filepath.Join(t.TempDir(), "runtime.tar.gz")
+	if err := os.WriteFile(archivePath, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := extractTarGZForOSWithContext(ctx, archivePath, t.TempDir(), "linux", maxExtractedBytes); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled extraction error = %v", err)
+	}
+}
+
 func TestInstallerInstallsZIP(t *testing.T) {
 	archive := makeZIP(t, []zipFixture{
 		{name: "jdk-17/bin/java.exe", body: "java", mode: 0o755},

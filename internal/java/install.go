@@ -53,6 +53,7 @@ func (i *Installer) Install(ctx context.Context, managedRoot string, major int) 
 	}
 	defer releaseLock()
 
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressCatalog, State: ProgressRunning, Action: fmt.Sprintf("Resolving Eclipse Temurin %d package", major)})
 	asset, err := i.Catalog.Latest(ctx, major)
 	if err != nil {
 		return Descriptor{}, err
@@ -60,6 +61,7 @@ func (i *Installer) Install(ctx context.Context, managedRoot string, major int) 
 	if err := i.validatePackage(asset, major); err != nil {
 		return Descriptor{}, err
 	}
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressCatalog, State: ProgressCompleted, Action: fmt.Sprintf("Resolved Eclipse Temurin %d package", major)})
 	archivePath, err := i.download(ctx, managedRoot, asset)
 	if err != nil {
 		return Descriptor{}, err
@@ -75,16 +77,19 @@ func (i *Installer) Install(ctx context.Context, managedRoot string, major int) 
 	if err := os.Mkdir(extracted, 0o755); err != nil {
 		return Descriptor{}, fmt.Errorf("prepare Java extraction directory: %w", err)
 	}
-	if err := extractArchive(archivePath, asset.PackageName, extracted, i.goos()); err != nil {
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressExtract, State: ProgressRunning, Action: fmt.Sprintf("Extracting Java %d runtime", major)})
+	if err := extractArchiveContext(ctx, archivePath, asset.PackageName, extracted, i.goos()); err != nil {
 		return Descriptor{}, err
 	}
 	runtimeRoot, err := archiveRuntimeRoot(extracted)
 	if err != nil {
 		return Descriptor{}, err
 	}
-	if err := normalizeTreePermissions(runtimeRoot); err != nil {
+	if err := normalizeTreePermissionsContext(ctx, runtimeRoot); err != nil {
 		return Descriptor{}, fmt.Errorf("normalize Java runtime permissions: %w", err)
 	}
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressExtract, State: ProgressCompleted, Action: fmt.Sprintf("Extracted Java %d runtime", major)})
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressValidate, State: ProgressRunning, Action: fmt.Sprintf("Validating Java %d runtime", major)})
 	executable, err := findJavaExecutable(runtimeRoot, i.goos())
 	if err != nil {
 		return Descriptor{}, &IntegrityError{Message: "downloaded Java runtime does not contain an executable"}
@@ -113,12 +118,17 @@ func (i *Installer) Install(ctx context.Context, managedRoot string, major int) 
 	if err := writeInstallMetadata(runtimeRoot, metadata); err != nil {
 		return Descriptor{}, err
 	}
-	if err := syncTree(runtimeRoot); err != nil {
+	if err := syncTreeContext(ctx, runtimeRoot); err != nil {
 		return Descriptor{}, fmt.Errorf("sync Java runtime: %w", err)
 	}
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressValidate, State: ProgressCompleted, Action: fmt.Sprintf("Validated Java %d runtime", major)})
 
 	target := filepath.Join(managedRoot, fmt.Sprintf("temurin-%d", major))
 	releaseDirectory := fmt.Sprintf("%d-%s", i.now().UnixNano(), asset.Checksum[:16])
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressActivate, State: ProgressRunning, Action: fmt.Sprintf("Activating Java %d runtime", major)})
+	if err := ctx.Err(); err != nil {
+		return Descriptor{}, err
+	}
 	if err := publishRuntime(runtimeRoot, target, releaseDirectory); err != nil {
 		return Descriptor{}, err
 	}
@@ -131,6 +141,7 @@ func (i *Installer) Install(ctx context.Context, managedRoot string, major int) 
 		return Descriptor{}, fmt.Errorf("inspect installed Java executable: %w", err)
 	}
 	release := asset.Release
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressActivate, State: ProgressCompleted, Action: fmt.Sprintf("Activated Java %d runtime", major)})
 	return Descriptor{
 		ID:               ManagedID(major),
 		DisplayName:      fmt.Sprintf("Eclipse Temurin %d", major),
@@ -181,6 +192,7 @@ func (i *Installer) download(ctx context.Context, root string, asset Package) (s
 	if response.ContentLength > asset.Size {
 		return "", &IntegrityError{Message: "Java runtime download exceeds the expected size"}
 	}
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressDownload, State: ProgressRunning, Action: "Downloading Java runtime", Total: asset.Size})
 	temporary, err := os.CreateTemp(root, ".java-download-*")
 	if err != nil {
 		return "", fmt.Errorf("create Java runtime download: %w", err)
@@ -194,7 +206,8 @@ func (i *Installer) download(ctx context.Context, root string, asset Package) (s
 		}
 	}()
 	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(temporary, hash), io.LimitReader(response.Body, asset.Size+1))
+	progress := &javaProgressWriter{ctx: ctx, writer: io.MultiWriter(temporary, hash), total: asset.Size}
+	written, err := io.Copy(progress, io.LimitReader(response.Body, asset.Size+1))
 	if err != nil {
 		return "", &ExternalError{Op: "download Java runtime", Err: err}
 	}
@@ -210,20 +223,41 @@ func (i *Installer) download(ctx context.Context, root string, asset Package) (s
 	if err := temporary.Close(); err != nil {
 		return "", fmt.Errorf("close Java runtime download: %w", err)
 	}
+	reportProgress(ctx, ProgressUpdate{Stage: ProgressDownload, State: ProgressCompleted, Action: "Downloaded Java runtime", Completed: written, Total: asset.Size})
 	keep = true
 	return name, nil
 }
 
+type javaProgressWriter struct {
+	ctx       context.Context
+	writer    io.Writer
+	completed int64
+	total     int64
+}
+
+func (w *javaProgressWriter) Write(data []byte) (int, error) {
+	written, err := w.writer.Write(data)
+	w.completed += int64(written)
+	reportProgress(w.ctx, ProgressUpdate{
+		Stage: ProgressDownload, State: ProgressRunning, Action: "Downloading Java runtime", Completed: w.completed, Total: w.total,
+	})
+	return written, err
+}
+
 func extractArchive(archivePath, packageName, destination, goos string) error {
+	return extractArchiveContext(context.Background(), archivePath, packageName, destination, goos)
+}
+
+func extractArchiveContext(ctx context.Context, archivePath, packageName, destination, goos string) error {
 	if err := validatePackageArchiveName(packageName, goos); err != nil {
 		return &IntegrityError{Message: err.Error()}
 	}
 	lowerName := strings.ToLower(packageName)
 	switch {
 	case strings.HasSuffix(lowerName, ".tar.gz") || strings.HasSuffix(lowerName, ".tgz"):
-		return extractTarGZForOS(archivePath, destination, goos)
+		return extractTarGZForOSWithContext(ctx, archivePath, destination, goos, maxExtractedBytes)
 	case strings.HasSuffix(lowerName, ".zip"):
-		return extractZIPForOS(archivePath, destination, goos)
+		return extractZIPForOSWithContext(ctx, archivePath, destination, goos)
 	default:
 		return &IntegrityError{Message: "Java runtime package uses an unsupported archive format"}
 	}
@@ -244,13 +278,20 @@ type deferredTarSymlink struct {
 }
 
 func extractTarGZForOSWithLimit(archivePath, destination, goos string, byteLimit int64) error {
+	return extractTarGZForOSWithContext(context.Background(), archivePath, destination, goos, byteLimit)
+}
+
+func extractTarGZForOSWithContext(ctx context.Context, archivePath, destination, goos string, byteLimit int64) error {
 	file, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("open Java runtime archive: %w", err)
 	}
 	defer file.Close()
-	gzipReader, err := gzip.NewReader(file)
+	gzipReader, err := gzip.NewReader(contextReader{ctx: ctx, reader: file})
 	if err != nil {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return contextErr
+		}
 		return &IntegrityError{Message: "Java runtime tar archive is invalid"}
 	}
 	defer gzipReader.Close()
@@ -259,6 +300,9 @@ func extractTarGZForOSWithLimit(archivePath, destination, goos string, byteLimit
 	entries := make(map[string]byte)
 	var symlinks []deferredTarSymlink
 	for count := 0; ; count++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if count >= maxArchiveEntries {
 			return &IntegrityError{Message: "Java runtime archive contains too many entries"}
 		}
@@ -267,6 +311,9 @@ func extractTarGZForOSWithLimit(archivePath, destination, goos string, byteLimit
 			break
 		}
 		if err != nil {
+			if contextErr := ctx.Err(); contextErr != nil {
+				return contextErr
+			}
 			return &IntegrityError{Message: "Java runtime tar archive is invalid"}
 		}
 		target, key, err := safeArchivePathForOS(destination, header.Name, goos)
@@ -312,6 +359,9 @@ func extractTarGZForOSWithLimit(archivePath, destination, goos string, byteLimit
 		}
 	}
 	for _, link := range symlinks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entries[link.sourceKey] != tar.TypeReg {
 			return &IntegrityError{Message: "Java runtime archive symbolic link target is not a regular file"}
 		}
@@ -333,7 +383,7 @@ func extractTarGZForOSWithLimit(archivePath, destination, goos string, byteLimit
 			return &IntegrityError{Message: "Java runtime archive exceeds the extraction size limit"}
 		}
 		total += openedInfo.Size()
-		writeErr := writeArchiveFile(link.target, source, openedInfo.Size(), openedInfo.Mode())
+		writeErr := writeArchiveFile(link.target, contextReader{ctx: ctx, reader: source}, openedInfo.Size(), openedInfo.Mode())
 		closeErr := source.Close()
 		if writeErr != nil {
 			return writeErr
@@ -363,6 +413,10 @@ func extractZIP(archivePath, destination string) error {
 }
 
 func extractZIPForOS(archivePath, destination, goos string) error {
+	return extractZIPForOSWithContext(context.Background(), archivePath, destination, goos)
+}
+
+func extractZIPForOSWithContext(ctx context.Context, archivePath, destination, goos string) error {
 	reader, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return &IntegrityError{Message: "Java runtime zip archive is invalid"}
@@ -374,6 +428,9 @@ func extractZIPForOS(archivePath, destination, goos string) error {
 	var total int64
 	seen := make(map[string]bool)
 	for _, entry := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		target, key, err := safeArchivePathForOS(destination, entry.Name, goos)
 		if err != nil || seen[key] {
 			return &IntegrityError{Message: "Java runtime archive contains an unsafe path"}
@@ -402,7 +459,7 @@ func extractZIPForOS(archivePath, destination, goos string) error {
 		if err != nil {
 			return &IntegrityError{Message: "Java runtime zip archive is invalid"}
 		}
-		err = writeArchiveFile(target, source, size, mode)
+		err = writeArchiveFile(target, contextReader{ctx: ctx, reader: source}, size, mode)
 		closeErr := source.Close()
 		if err != nil {
 			return err
@@ -490,6 +547,9 @@ func writeArchiveFile(target string, source io.Reader, size int64, mode os.FileM
 	written, copyErr := io.CopyN(file, source, size)
 	if copyErr != nil || written != size {
 		file.Close()
+		if errors.Is(copyErr, context.Canceled) || errors.Is(copyErr, context.DeadlineExceeded) {
+			return copyErr
+		}
 		return &IntegrityError{Message: "Java runtime archive entry is truncated"}
 	}
 	if err := file.Sync(); err != nil {
@@ -516,7 +576,14 @@ func safeDirectoryMode(mode os.FileMode) os.FileMode {
 }
 
 func normalizeTreePermissions(root string) error {
+	return normalizeTreePermissionsContext(context.Background(), root)
+}
+
+func normalizeTreePermissionsContext(ctx context.Context, root string) error {
 	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return contextErr
+		}
 		if err != nil {
 			return err
 		}
@@ -697,6 +764,10 @@ func writeCurrentRelease(slot, releaseDirectory string) error {
 }
 
 func syncTree(root string) error {
+	return syncTreeContext(context.Background(), root)
+}
+
+func syncTreeContext(ctx context.Context, root string) error {
 	if runtime.GOOS == "windows" {
 		// Extracted files and metadata are flushed through their writable handles.
 		// Windows cannot reliably flush them again through read-only handles.
@@ -704,6 +775,9 @@ func syncTree(root string) error {
 	}
 	directories := make([]string, 0)
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if contextErr := ctx.Err(); contextErr != nil {
+			return contextErr
+		}
 		if err != nil {
 			return err
 		}
@@ -733,6 +807,9 @@ func syncTree(root string) error {
 		return err
 	}
 	for index := len(directories) - 1; index >= 0; index-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := syncDirectory(directories[index]); err != nil {
 			return err
 		}

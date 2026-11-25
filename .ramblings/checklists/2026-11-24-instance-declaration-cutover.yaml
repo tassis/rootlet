@@ -1,0 +1,339 @@
+version: 1
+plan: .ramblings/plans/2026-11-24-instance-declaration-cutover.md
+status: in_progress
+active_task: fabric-06
+updated_at: "2026-11-25"
+execution_authorization: owner_authorized_implementation_no_publication
+next_action: "Implement the Fabric provider adapter with deterministic installer identity and validated generated launch output."
+parent_mission: Rootlet Product Foundation
+parent_phase: "Phase 2 — Instance Declaration Cutover"
+blockers: []
+required_closure_evidence:
+  - backend_authority_review_no_blocking_or_high_findings
+  - provider_trust_review_no_blocking_or_high_findings
+  - setup_byte_replacement_and_symlink_swap_tests
+  - managed_installer_timeout_cancellation_and_descendant_reaping_tests
+  - real_installer_output_fixtures_with_provenance
+  - race_tests_include_instanceconfig_managed_minecraft_and_app
+  - windows_ci_executes_backend_tests
+  - svelte_documentation_and_autofixer_complete
+  - browser_matrix_recorded_with_clean_console
+  - live_provider_smoke_result_or_network_unavailable_disposition
+  - final_security_review_no_blocking_or_high_findings
+  - make_test_and_git_diff_check_pass
+locked_decisions:
+  - instance_toml_is_one_time_portable_adoption_input
+  - local_format_v2_is_runtime_and_edit_authority
+  - no_development_schema_or_local_state_migration
+  - malformed_or_unsupported_local_state_never_falls_back
+  - setup_is_exactly_one_of_managed_hook_external
+  - managed_setup_is_minecraft_java_only
+  - process_args_are_family_owned
+  - instance_root_is_the_only_working_directory
+  - unknown_portable_fields_are_fatal
+  - start_performs_incomplete_preparation
+  - setup_completion_commits_only_after_success
+  - provider_artifact_identity_and_integrity_lock_before_execution
+  - verified_setup_bytes_execute_from_private_staging
+  - setup_inputs_and_adoption_identity_require_reset_to_change
+  - generated_launch_and_host_state_never_export
+  - initialized_instances_have_no_reimport_path
+tasks:
+  - id: backend-01
+    title: Perform one buildable backend contract cutover
+    status: completed
+    depends_on: []
+    evidence:
+      - "Replaced the shared model, strict schema-v1 parser/canonical exporter, strict local format-v2 store, automatic adoption service, runtime consumers, and bootstrap/configuration/export APIs in one buildable checkpoint."
+      - "Local authority is checked before manifest access; malformed and format-v1 local-state tests use an unreadable manifest path and prove no fallback."
+      - "Adoption snapshots both Hook platform targets and bundled installers, re-verifies setup inputs and manifest revision before commit, rejects containment escape, and has deterministic concurrent-change coverage."
+      - "Managed and Hook launches return setup-incomplete until completion state exists; external execution uses the fixed Instance root and family-owned exact argv."
+      - "Replaced development-era manifest fixtures with managed/Hook/external schema-v1 fixtures and canonical export coverage."
+      - "go test ./... passed on 2026-11-24."
+      - "go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app passed on 2026-11-24."
+      - "git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: backend-review-02
+    title: Review the backend authority cutover
+    status: completed
+    depends_on: [backend-01]
+    evidence:
+      - "Oracle session ses_df3cd469bffeo8yoc5khl3sBg3 initially found three high and two medium issues; all high findings and both reported medium findings were corrected."
+      - "Oracle re-review reported no blocking findings, no high findings, and PASS for backend-review-02."
+      - "Persisted Hook authority now recomputes fingerprints; setup/capability failures are typed; validation matrix and canonical managed/Hook/external goldens were expanded; Hook arrays and runtime IDs are strict."
+      - "The residual medium path-with-spaces over-rejection was also corrected and covered after the passing gate."
+      - "Post-review go test ./..., go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app, and git diff --check all passed on 2026-11-24."
+    remaining: []
+  - id: preparation-03
+    title: Add verified preparation and responsive lifecycle locking
+    status: completed
+    depends_on: [backend-review-02]
+    evidence:
+      - "Start now holds instanceMu across adoption/preparation/resolution/spawn while releasing runtime mu during all long work; Runtime reports preparing and Stop returns typed operation-in-progress."
+      - "Hook and final exec/script/JAR/argfile inputs are opened through os.OpenRoot, final symlinks are rejected, opened bytes are copied to non-reused private staging, and only staged bytes are launched."
+      - "Hook completion commits only after successful exit against the loaded local revision; failure, cancellation, timeout, and conflicts remain incomplete and retryable; successful Hooks run once."
+      - "Unix setup commands use process groups and force-kill surviving descendants even when the leader exits; Windows commands start suspended, join a kill-on-close Job Object, then resume."
+      - "Windows Hook adapter rejects cmd.exe metacharacters it cannot preserve exactly and includes native Windows argv/cwd and immediate-descendant Job tests for Task 13 execution."
+      - "Adversarial tests cover digest changes, source replacement, symlink swaps, TERM-ignoring descendants, timeout/cancellation, responsive Runtime, concurrent Start, local-revision conflict, and staged cleanup."
+      - "Oracle session ses_df3b825bfffeIttkxj354RZDKC re-review found no blocking/high findings and confirmed Task 3 completion criteria met."
+      - "Focused preparation tests, go test ./..., go test -race ./internal/minecraft ./internal/instanceconfig, git diff --check, and Windows cross-compilation passed on 2026-11-24."
+    remaining: []
+  - id: provider-core-04
+    title: Establish provider transport cache and trust policy
+    status: completed
+    depends_on: [preparation-03]
+    evidence:
+      - "Central provider trust validation enforces the exact six-host allowlist, credential-free HTTPS/443, no fragments, stable IDs, and canonical SHA-1/SHA-256 digests in both HTTP and persisted local state."
+      - "Provider HTTP separates 15-second/2 MiB metadata from 10-minute/512 MiB artifacts, validates 2xx/media/body/truncation, supports bounded JSON and text/XML sidecars, and allows at most three fully allowlisted redirects."
+      - "Artifact resolution records the observed final URL; locked artifact fetch rejects redirect drift."
+      - "managed.Acquirer centralizes resolver -> final URL -> revision-guarded immutable local lock -> verified atomic cache, while retries reuse the lock without consulting mutable metadata and return typed conflicts on drift."
+      - "Cache tests cover integrity, corruption repair, private modes, failed publication, concurrency, and retry reuse; instanceconfig tests cover stale revision, idempotence, and immutable provider locks."
+      - "Oracle session ses_df3a8feb0ffe56FlPDeOn35crz re-review found no blocking/high findings and approved Task 4 completion; cache crash durability and Windows ACL hardening remain Task 13 medium follow-ups."
+      - "Focused managed tests, go test -race ./internal/minecraft/managed ./internal/instanceconfig, go test ./..., and git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: vanilla-05
+    title: Implement the Vanilla adapter
+    status: completed
+    depends_on: [provider-core-04]
+    evidence:
+      - "Exact Mojang versions resolve through the canonical manifest and SHA-1-verified version JSON; server URL/SHA-1/size and optional Java major are validated."
+      - "Stable locked artifact IDs retain version, published size, and Java requirement so retries do not consult mutable metadata or lose readiness information."
+      - "PrepareVanilla uses the centralized final-URL lock and verified cache, verifies locked size, and returns one contained generated JAR launch without installer execution."
+      - "Fixtures/tests cover current and historical metadata, absent/invalid Java metadata, missing server, metadata/server digest mismatch, size mismatch, and locked cache reuse."
+      - "Oracle session ses_df2d7ca77ffehf6uttzkZQHGXm reported no blocking/high findings and PASS."
+      - "Focused Mojang/Vanilla tests, go test ./..., go test -race ./internal/minecraft/managed ./internal/instanceconfig, and git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: vanilla-runtime-05a
+    title: Integrate Vanilla deployment and server lifecycle
+    status: completed
+    depends_on: [vanilla-05]
+    evidence:
+      - "Manager preparation now drives the Vanilla adapter through the shared Acquirer, commits generated launch metadata against the post-lock revision, and treats completion as immutable/idempotent authority."
+      - "Minecraft Start is EULA-gated before provider access; readiness exposes the EULA block even while setup is incomplete, and the locked Mojang Java major is exposed and enforced for auto and explicit runtime selection."
+      - "Every completed Vanilla Start revalidates the private cache without mutable metadata lookup, repairs corruption from the locked URL, and hashes the locked SHA-1/SHA-256 again while staging the final launch target."
+      - "Lifecycle tests prove EULA-blocked zero-request Start, Java 21 selection and Java 17 rejection, revision conflict, cancellation with a persisted lock, cache-lock cancellation, cache reuse/corruption repair, and repeated Start/Stop."
+      - "Oracle session ses_df2cfddcbffePfRJZiXG11UyFf re-review found no blocking/high findings and approved completion; Unix-only integration and Windows process-tree parity remain non-blocking cross-platform follow-ups."
+      - "go test ./..., go test -race ./internal/minecraft/managed ./internal/minecraft ./internal/instanceconfig, Windows compile via GOOS=windows GOARCH=amd64 go test -exec=true, make test, and git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: vanilla-api-05b
+    title: Expose the Vanilla deployment and start API slice
+    status: completed
+    depends_on: [vanilla-runtime-05a]
+    evidence:
+      - "GET /api/v1/instance now exposes a sanitized deployment summary for uninitialized, pending, failed, and ready managed Vanilla state; artifact URL and generated local target paths remain private."
+      - "Preparation failures persist as actionable redacted UI state until retry or configuration mutation; POST /start remains the single preparation/retry operation while runtime exposes preparing/starting/online/stopping/offline."
+      - "Public instance/configuration/bootstrap/save responses strip host paths, provider URLs, generated paths, resolved commands, and free-text path/URL details; server-side updates preserve private Local.Setup authority instead of trusting the redacted client copy."
+      - "API and manager tests cover pending Vanilla serialization, adversarial path/URL/error/diagnostic redaction, failed preparation state, completed artifact identity, preserved managed authority, and retryable lifecycle behavior."
+      - "Initialization now treats instance.toml as an optional read-only import source: GET reports empty/manifest-detected/local-error/ready, POST bootstrap requires an explicit root or upload source, and any existing local file remains the sole authority without manifest fallback."
+      - "Service, manager, and API tests prove detection does not create local JSON, guided/upload bootstrap does not create instance.toml, explicit root import is required, and local malformed/format-v1 state blocks fallback."
+      - "POST /api/v1/instance/prepare now runs managed preparation under the same manager gate without requiring EULA or spawning a process; Start remains the only launch operation."
+      - "Manager/API tests prove Prepare commits managed completion while runtime returns offline with no PID, never executes external process targets, and is present in OpenAPI."
+      - "Oracle session ses_df2b1b63affeJ3UGCoAaQ3e3cL found no remaining blocking/high API or UI findings and approved Tasks 5B/5C."
+      - "go test ./internal/minecraft ./internal/app and go test -race ./internal/minecraft ./internal/app passed on 2026-11-24; final full-stack evidence is recorded on Task 5C."
+    remaining: []
+  - id: vanilla-ui-05c
+    title: Build the Vanilla deployment and start UI slice
+    status: completed
+    depends_on: [vanilla-api-05b]
+    evidence:
+      - "The Instance page now provides one-time declaration bootstrap, canonical export, managed preparation, and overview/modal configuration; Start and Stop remain exclusive to the global toolbar."
+      - "The frontend contract now matches strict format-v2 setup/process/local unions, includes preparing and deployment states, removes obsolete re-import APIs, and keeps immutable adoption identity read-only while allowing supported runtime edits."
+      - "The static SPA now redirects / to /console. InstanceOnboarding presents explicit detected-manifest import or an empty-root game/launch-method wizard; dismissal remains recoverable through readiness -> Import detected file."
+      - "Empty roots now show an initialization-consent prompt before the wizard. Later reveals the full Console, while readiness and the Console-styled uninitialized Instance page retain explicit Initialize actions."
+      - "Guided Minecraft initialization opens a separate EULA modal afterward; the checkbox starts clear, Accept stays disabled until explicit consent, and browser evidence proved eula.txt is absent before consent and contains eula=true only after checking and confirming."
+      - "Failed Start or Prepare immediately refreshes sanitized deployment state; the global toolbar owns lifecycle control while the Instance overview owns pending/failed preparation and shows preparing as busy. Responsive styling and semantic labels/live alerts cover desktop/mobile layouts pending Task 5D browser evidence."
+      - "Svelte documentation was read for runes/best practices/accessibility; svelte-autofixer reported no issues on all new/rewritten Svelte files (the existing required Writable context-store architecture remains a non-blocking layout suggestion)."
+      - "npm run check, npm run build, make test, go test -race ./internal/app ./internal/minecraft ./internal/instanceconfig ./internal/minecraft/managed, Windows cross-compile, and git diff --check passed on 2026-11-24."
+      - "Oracle session ses_df2b1b63affeJ3UGCoAaQ3e3cL final review found no blocking/high findings and approved the API/UI slice; dedicated public DTOs, typed redaction, legacy empty-field polish, and server-side EULA applicability remain Tasks 11/12 follow-ups."
+      - "Oracle session ses_df2851e54ffe9T2G4XHiUh4HbT re-review found no blocking/high findings and confirmed the optional-manifest, Console-default, and no-file guided-bootstrap requirements are satisfied."
+      - "agent-browser verified empty-root / -> /console onboarding and local-only creation, manifest-only read-only detection, dismiss -> readiness -> explicit detected-file import, and a 390x844 layout with no horizontal overflow; real provider Start/Stop remains Task 5D."
+      - "Post-correction svelte-autofixer, npm run check/build, go test ./..., focused race tests, Windows GOOS cross-compile, make test, and git diff --check passed on 2026-11-24."
+      - "Oracle session ses_df26b6e51ffeCXji81WauSguap found no blocking/high findings and approved initialization consent, persistent readiness, the Instance empty state, and explicit EULA consent."
+      - "agent-browser verified consent -> Later -> full Console, readiness Initialize recovery, the uninitialized Instance empty state, wizard -> unchecked EULA modal, explicit EULA persistence, clean browser consoles, and a 390x844 consent dialog without horizontal overflow."
+      - "After the consent/EULA correction, npm run check/build, go test ./..., make test, and git diff --check passed on 2026-11-24."
+      - "The fixed upper Managed Vanilla panel and its duplicate readiness/Start controls were removed. Instance is now a single scrolling overview with identity, preparation, managed launch, and shutdown cards plus focused modal editors."
+      - "Managed launch review renders a sanitized command shape and allows runtime, heap, JVM args, and server args while Rootlet retains generated-target authority; configuration round-trip now accepts nullable managed object fields."
+      - "agent-browser verified exactly one Start button (the global toolbar), one independent Prepare action, working managed JVM-argument save, clean console, and desktop/mobile overview/modal layouts without horizontal overflow."
+      - "Oracle session ses_df255f8d7ffeuDuZ60HHbsSHho found no blocking/high findings and approved Prepare-only semantics, the overview/modal redesign, and managed launch authority."
+      - "Post-refactor npm run check/build, go test ./..., focused race tests, Windows GOOS cross-compile, make test, and git diff --check passed on 2026-11-24."
+      - "The final UX correction orders EULA before setup, routes incomplete/failed setup to Prepare in readiness, removes the duplicate managed-deployment card, and combines launch/shutdown in one overview and modal."
+      - "Instance now uses the same fixed title/status header structure as Settings; redundant argument-count tiles were removed while the actual sanitized command remains visible, and Java is presented as a resolved/configured version rather than a minimum-plus requirement."
+      - "Browser evidence verified the Settings-style header, two-card overview, EULA-before-setup order, readiness Prepare action, combined launch/shutdown modal, confirmed browser-Back discard/reset, clean console, and desktop/mobile layouts without horizontal overflow."
+      - "Oracle session ses_df23fb4b2ffeahw3lE7rDfYKGn final re-review reported no remaining findings and accepted the Task 5C correction."
+      - "Final svelte-autofixer reported no issues on InstanceConfiguration and only the documented existing context-store suggestion on layout; npm check/build, make test, focused race tests, Windows GOOS cross-compile, and git diff --check passed on 2026-11-24."
+      - "Unprepared managed launch is now a valid configured/pending state rather than a blocked command gate; backend tests and browser evidence prove the toolbar Start action remains available while launch generation is deferred to preparation."
+      - "Guided initialization now captures bounded initial/maximum RAM, rejects invalid ordering and uint64 overflow, persists portable initial_heap/maximum_heap values, and reflects the selected heaps in the launch preview."
+      - "Readiness Prepare now opens a game/platform/version/setup/RAM/command review dialog. Long-running preparation is non-dismissible, uses an accessible indeterminate progress bar with reduced-motion behavior, and closes only after the operation completes."
+      - "Public preparation arguments redact host paths (including spaced/Unicode and Windows paths), provider URLs, cache references, private roots, and credential-like values; adversarial API tests cover the redaction boundary while preserving safe arguments."
+      - "agent-browser verified managed pending readiness with Start enabled, preparation preview and fixed footer containment at 390x844, clean consoles, and a slow hook preparation finishing READY while runtime remained OFFLINE with no PID."
+      - "Oracle session ses_df2203ce8ffejFCN4dEBtTbUXS re-review found no blocking/high findings and passed the Task 5C review gate; broader allowlist-based argument hardening and component regression tests remain non-blocking later follow-ups."
+      - "Final npm run check/build, make test, go test -race ./internal/app ./internal/minecraft, Windows GOOS cross-test, svelte-autofixer, and git diff --check all passed on 2026-11-24."
+      - "RCON is now explicitly optional in the readiness contract: invalid enabled RCON remains actionable but is excluded from required readiness totals and Start blockers. Browser evidence showed required Setup readiness READY and Start enabled alongside an Optional RCON warning."
+      - "After EULA acceptance, Rootlet now guides users into a skippable recommended RCON step that explains stdin fallback, strong-password expectations, and host-firewall protection; skipping immediately leaves Start available."
+      - "Guided initialization now rescans managed and system Java locations, disables Create until the scan and required inputs complete, defaults to exact declared-major matching instead of the newest runtime, allows explicit runtime overrides, and records an explicitly selected stable runtime ID in local instance authority without downloading Java again."
+      - "Backend regression tests prove bootstrap preserves the selected local Java runtime and every readiness request performs a fresh inventory scan, allowing an installed runtime to appear after prior missing-Java state without recreating the Manager."
+      - "Instance refreshes now coalesce overlapping requests and queue a rerun, preventing polling races from leaving Start stale after EULA acceptance or bootstrap."
+      - "agent-browser on the final build verified installed Java 21 reuse and persisted runtime identity, EULA -> recommended RCON -> Skip flow, enabled Start, clean browser consoles, and a 390x844 wizard with no horizontal overflow and a contained scrollable body/visible footer."
+      - "Oracle session ses_df1fa1983ffeDS12uhFgPDaoeN final re-review found no blocking/high/medium findings and passed the Task 5C gate."
+      - "Final make test, go test -race ./internal/app ./internal/instanceconfig ./internal/minecraft, Windows GOOS cross-test, npm check/build, svelte-autofixer, and git diff --check passed on 2026-11-24."
+      - "Instance overview and launch editing now expose Java refresh actions with scanning feedback; each action rescans local inventory and refreshes readiness. Browser evidence verified the editor returns from Scanning to Refresh and keeps the detected Java 21 runtime available."
+      - "After a Rootlet service restart with a fake Java 21 added to PATH, the first Instance readiness request resolved the stable system runtime ID and reported launch ready, proving restart-time state does not reuse stale inventory."
+      - "Auto Java resolution now requires the exact major declared by Mojang/provider metadata, preferring managed over system inventory; newer-only auto inventory is rejected, while an explicit tested newer runtime remains allowed with a visible compatibility warning."
+      - "Existing-JAR onboarding no longer hardcodes Java 17: it requires a positive Java major, presents a non-authoritative Vanilla hint, keeps Create disabled until entered, and browser/API evidence verified Minecraft 1.21.1 persisted minimumVersion 21."
+      - "Oracle session ses_df1e0766effe5g6Ymi3bC1dwHK final review found no blocking/high/medium findings and approved the Java selection and refresh follow-up."
+      - "Follow-up svelte-autofixer, npm run check/build, go test ./..., make test, focused race tests, Windows test-binary cross-compilation, and git diff --check passed on 2026-11-24."
+      - "EULA quick setup now refreshes file-derived Instance readiness before opening and initializes its consent checkbox from that authoritative state. Browser evidence toggled eula.txt externally and verified each reopen reflected false/true without stale local state; npm check/build, go test ./..., make test, and git diff --check passed."
+      - "Installing or changing the managed Java runtime library now refreshes Instance readiness in the shared layout store after inventory refresh, so Start gating updates without F5. Browser evidence began with no Java and disabled Start, simulated a completed Java 21 install, and observed Start become enabled immediately; make test and git diff --check passed."
+      - "Guided managed setup no longer ends after optional RCON: both Save and Skip refresh Instance state and transition offline pending/failed deployments into the preparation preview. Browser evidence from a fresh root verified Create -> EULA -> Skip RCON -> Review preparation without manual readiness navigation."
+      - "Managed preparation now owns Java installation. For auto selection it computes the effective exact major from provider metadata and the declared requirement, reuses a valid managed/system runtime when present, otherwise installs and revalidates the managed runtime before committing completion; explicit runtime selections remain side-effect free."
+      - "Preparation and onboarding disclose the Java behavior, distinguish auto installation from explicit-runtime validation, and preserve both the configured runtime selector and resolved runtime ID in the public launch summary."
+      - "Regression tests prove Java 21 installation when only Java 17 exists, declared Java 22 precedence over provider Java 21, no repeated installation across retries/starts, explicit-selection preservation, public selector/resolved-ID separation, and sanitized Java preparation failures."
+      - "Oracle session ses_df1a37733ffe7eVeuM00HAfPOe final review found no blocking/high/medium findings and approved backend preparation ownership and guided modal transitions."
+      - "Final make test, focused race tests, Windows test-binary cross-compilation, Svelte autofixer, npm check/build, and git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: vanilla-smoke-05d
+    title: Prove the real Vanilla vertical slice
+    status: completed
+    depends_on: [vanilla-ui-polish-05c3]
+    evidence:
+      - "Built the current Go executable with the static SPA embedded, launched it on loopback against a fresh disposable root, and completed the operator-driven managed Vanilla 1.21.1 wizard through EULA acceptance, optional-RCON skip, preparation review, and explicit live preparation."
+      - "Outbound Mojang access was available. Live preparation reached the backend-derived terminal 100%/Done state and persisted provider identity mojang-server:1.21.1:size=51627615:java=21, Mojang SHA1 59353fb40c36d304f2035d51e7d6e6baa98dc05c, its verified cache launch path, managed Java 21, and completion=true."
+      - "The first launch truthfully returned offline after host port 25565 was already occupied. After changing server.properties to free port 25595 and refreshing, the same browser flow reached ONLINE with a real PID and Minecraft logged Done (6.016s). Browser Stop sent the configured stdin command, Minecraft saved every dimension, and the UI returned OFFLINE."
+      - "agent-browser repeated Start to ONLINE and Stop to OFFLINE at explicit 1440x900 and 390x844 viewports. Document scrollWidth matched each viewport width and browser consoles remained clean."
+      - "The browser and Rootlet process were closed, the disposable root/binary were removed, and ports 19102/25595 were confirmed released. Final make test and git diff --check passed on 2026-11-24."
+      - "Oracle session ses_df1614279ffevphmkhDKh4O0RU found no blocking/high/medium evidence gap and recommended completion once the recorded cleanup and verification gates passed."
+    remaining: []
+  - id: vanilla-ui-polish-05c3
+    title: Keep preparation completion visible and stack Instance identity
+    status: completed
+    depends_on: [vanilla-progress-05c2]
+    evidence:
+      - "Successful preparation now retains the modal at the terminal backend snapshot, shows every step DONE and 100%, and closes only when the operator chooses Done or the enabled close control."
+      - "Runtime refreshes now coalesce and queue a rerun, so even an immediate Hook preparation reaches terminal offline/100% before the modal enables Done."
+      - "The Instance identity heading and summary table are full-width stacked rows at desktop and mobile widths; the Launch & Shutdown overview no longer duplicates Refresh Java, while the Review modal retains its Java Refresh action."
+      - "Detected instance.toml import now resumes applicable post-initialization guidance: browser evidence showed managed Minecraft opening EULA and a generic Hook opening Review preparation automatically. Guidance derives preparation applicability from readiness rather than managed deployment mode."
+      - "agent-browser verified a delayed Hook remained open at Preparation complete/100% with Done, an immediate Hook completed and closed through Done without a stale busy state, the 390x844 dialog/page had no horizontal overflow, and browser consoles were clean."
+      - "Svelte autofixer reported no issues on the three edited components; layout retained only the documented required context-store suggestion. npm check/build, make test, and git diff --check passed on 2026-11-24."
+      - "Oracle session ses_df169fc8affePEclhTysyEhOWL final re-review reported no blocking/high/medium findings."
+    remaining: []
+  - id: instance-editing-05e
+    title: Make incomplete setup re-enterable and simplify Instance editing
+    status: completed
+    depends_on: [vanilla-smoke-05d]
+    evidence:
+      - "When required readiness is incomplete, Setup readiness now exposes an accessible Restart setup wizard icon. The restarted flow loads current values and begins at Game; browser evidence verified managed Vanilla inputs, platform choices, and a 390x844 dialog with no horizontal overflow."
+      - "Incomplete managed/Hook identity updates now validate the new definition, rebuild Rootlet-owned local setup authority, clear stale provider/generated state, and preserve the selected Java runtime. Completed managed, Hook, and external setup remain identity-locked. Tests cover managed rebuild, malformed active setup rejection without revision change, and completed-state rejection."
+      - "The wizard supports Vanilla, Fabric, NeoForge, and Forge metadata for existing-JAR launches, including required platform versions. Managed mode truthfully exposes only implemented Vanilla; unsupported managed options are labeled existing-JAR-only and disabled until their adapters land. Browser evidence changed an incomplete managed Vanilla declaration into external Fabric 0.16.9 and refreshed the Instance summary without reload."
+      - "Server and JVM argument editors now accept command-line strings with whitespace, quotes, and targeted backslash escapes while preserving exact argv and never invoking a shell. Node tests cover empty arguments, quotes, Windows paths, literal newlines/tabs/carriage returns/backspaces, multiple whitespace, and trailing backslashes; browser/API evidence persisted nogui --name \"My server\" and -Dlabel=\"My server\" as exact arrays."
+      - "The Identity modal is a 460px name-only editor. The launch card and dialog now use the generic Execution/Edit wording. Browser evidence confirmed the compact modal contains only Display name and actions."
+      - "Start now permits only runnable auto-preparation plans, reserves one action before navigation, opens Console immediately, and renders backend current action/percentage. Missing host Hook targets and unsupported managed platforms produce blocked plans and cannot Start. A delayed Hook browser run showed PREPARING, Running verified setup hook, and 33% before reaching ONLINE, then stopped cleanly to OFFLINE."
+      - "Configuration revisions refresh clean views while dirty drafts freeze their revision, surface an in-dialog external-change warning, disable stale Save, and offer confirmed Reload latest rather than discarding edits. Existing wizard edits no longer unexpectedly reopen EULA/RCON guidance."
+      - "All changed Svelte files passed svelte-autofixer without issues; the shared layout retains only the required context-store suggestion. npm test/check/build, make test, focused Go race tests, Windows test-binary cross-compilation, and git diff --check passed on 2026-11-24."
+      - "Oracle session ses_df14965edffeWggeob4mYHgVCE final review reported no blocking/high/medium findings."
+    remaining: []
+  - id: setup-polish-05f
+    title: Refresh setup discovery, version selection, and preparation visibility
+    status: completed
+    depends_on: [instance-editing-05e]
+    evidence:
+      - "Restart setup now requests an explicit optional-manifest inspection. Initialized local authority remains authoritative, root import is unavailable, inspection failures are represented generically, and focused Go/Node tests prove polling preserves only the latest inspection fields until a later explicit inspection replaces them."
+      - "GET /api/v1/minecraft/versions uses the allowlisted Mojang version_manifest_v2 endpoint, selects latest.release explicitly, filters release entries, deduplicates them, keeps a 15-minute in-memory catalog, and returns the last successful catalog as stale if refresh fails. API failure bodies are sanitized."
+      - "The wizard uses a release dropdown, selects Mojang's declared latest release for new setup, preserves an existing configured version outside the current catalog, and blocks new creation on first-load catalog failure without blocking initialized edits. Ten frontend Node tests pass."
+      - "Preparation progress is the first section in the modal scroll body and remains sticky while scrolled; backend-owned percent/activity, non-dismissible busy controls, terminal behavior, and reduced-motion handling remain intact."
+      - "agent-browser verified initialized instance.toml re-detection -> read-only Existing Instance detected -> Continue setup, an official release dropdown with selection, new setup defaulting to Mojang latest.release, and 390x844 containment with document scrollWidth 390."
+      - "agent-browser mocked a backend preparing snapshot at 42%, scrolled the modal body from 0 to 80px, and measured the sticky progress top unchanged at 176.7px; close/cancel/prepare controls remained disabled and browser consoles were clean. Test browsers/services were closed and ports 19105/19106 were released."
+      - "Svelte documentation was read and svelte-autofixer reported no issues on InstanceOnboarding and PreparationPreviewDialog; layout retained only the pre-existing required context-store architecture suggestion."
+      - "Final make test, npm test/check/build, focused Go race tests, Windows GOOS test execution, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_def698676ffeuCDzdR2PrKec7h final re-review reported no blocking/high/medium findings and approved Task 5F completion."
+    remaining: []
+  - id: existing-jar-fields-05g
+    title: Simplify existing-JAR declaration fields
+    status: completed
+    depends_on: [setup-polish-05f]
+    evidence:
+      - "Existing-JAR onboarding now shows Platform, JAR path, RAM, required Java major, and runtime only; successful Mojang catalog helper copy is absent while managed loading/stale/failure states remain actionable."
+      - "External Minecraft declarations accept and canonically export platform-only metadata. New existing-JAR setup emits no hidden versions; complete same-platform metadata is preserved on edit, while partial or cross-platform metadata is cleared."
+      - "Managed Minecraft/provider versions remain required and exact selectors reject aliases/wildcards. Non-Vanilla external version and platform_version are validated as a complete pair. Local instance.json round-trip coverage passes."
+      - "The onboarding page lifecycle is now an explicit hidden/prompt/detected/guided state machine. Detected instance.toml -> Set up another way and Back transitions keep the native dialog mounted; 18 Node tests include transition, restart, platform-only, and metadata-preservation coverage."
+      - "agent-browser verified the detected-manifest regression, Back/re-entry, Existing-JAR field set, absence of steady catalog copy, a continuously open dialog, clean console, and 390px viewport with document scrollWidth 390. Test browsers/services were closed and ports 19107-19109 released."
+      - "Svelte autofixer reported no issues or suggestions for InstanceOnboarding and InstanceConfiguration; layout retained only its pre-existing writable-store architecture suggestion. npm test/check/build, make test, focused Go race tests, Windows GOOS tests, and git diff --check passed on 2026-11-25."
+      - "Oracle session ses_deef76758ffeWRCw6rVIyYsS8b reported no blocking/high/medium findings and approved Task 5G; its redundant nested-key low observation was corrected afterward."
+    remaining: []
+  - id: vanilla-progress-05c2
+    title: Expose truthful preparation planning and progress
+    status: completed
+    depends_on: [vanilla-ui-05c]
+    evidence:
+      - "Read-only explorer and Oracle analysis mapped the synchronous Prepare lifecycle, runtime polling path, provider/Java byte boundaries, and recommended backend-owned progress invariants."
+      - "Instance snapshots now expose sanitized backend preparation decisions for provider metadata, verified cache/download work, Vanilla's explicit modloader-installer skip, exact Java reuse/install stages, generated launch, and durable commit; unsupported managed platforms are blocked rather than advertised as executable work."
+      - "Runtime snapshots now expose one manager-owned preparation attempt with current operation, per-step state, trustworthy transfer bytes, and a monotonic planned-operation percentage capped below 100 until durable preparation succeeds."
+      - "Managed provider and Java tests prove measured byte callbacks and catalog/download/extract/validate/activate milestones; a gated server download proves Runtime remains responsive and reports an intermediate backend percentage/current step."
+      - "Cache hashing and Java extraction/permission/sync work now observe cancellation, configuration mutation invalidates stale progress history, and EULA-blocked Start no longer creates a failed preparation attempt."
+      - "PreparationPreviewDialog renders backend decisions and states, measured percentage/current activity, byte counts, blocked/failed labels, determinate ARIA progress, non-dismissible busy behavior, and reduced-motion-safe status without timer-driven bar movement."
+      - "agent-browser verified the managed Vanilla preflight plan lists server cache/download, Java 21 conditional installation, and modloader skip; a delayed Hook displayed Running verified setup hook at 33%, then completed READY. The 390x844 dialog had scrollWidth 390 with no horizontal overflow and a clean browser console."
+      - "Oracle session ses_df18326c3ffevivaETUYb9gkl8 final re-review reported no blocking/high/medium findings and no remaining low finding."
+      - "Final go test ./..., focused race tests, Windows GOOS cross-test, npm check/build, make test, Svelte autofixer, and git diff --check passed on 2026-11-24."
+    remaining: []
+  - id: fabric-06
+    title: Implement the Fabric adapter
+    status: pending
+    depends_on: [existing-jar-fields-05g]
+    evidence: []
+    remaining:
+      - "Lock deterministic installer identity and discover validated Fabric launch output."
+  - id: neoforge-07
+    title: Implement the NeoForge adapter
+    status: pending
+    depends_on: [vanilla-smoke-05d]
+    evidence: []
+    remaining:
+      - "Verify exact installer and discover validated NeoForge argfile output."
+  - id: forge-08
+    title: Implement the Forge adapter
+    status: pending
+    depends_on: [vanilla-smoke-05d]
+    evidence: []
+    remaining:
+      - "Verify exact installer and discover validated Forge argfile output."
+  - id: managed-runtime-09
+    title: Integrate managed preparation process resolution and stop ownership
+    status: pending
+    depends_on: [vanilla-runtime-05a, fabric-06, neoforge-07, forge-08]
+    evidence: []
+    remaining:
+      - "Commit locked provider/generated state safely and complete the setup/process/readiness/stop matrix."
+  - id: provider-review-10
+    title: Review managed trust and lifecycle integration
+    status: pending
+    depends_on: [managed-runtime-09]
+    evidence: []
+    remaining:
+      - "Resolve trust/lifecycle review findings and record managed/full race evidence."
+  - id: api-11
+    title: Finalize API contracts and error bodies
+    status: pending
+    depends_on: [provider-review-10]
+    evidence: []
+    remaining:
+      - "Expose typed lifecycle state, remove re-import, and prove response sanitization/OpenAPI shape."
+  - id: frontend-12
+    title: Update frontend contracts and Instance flows
+    status: pending
+    depends_on: [api-11]
+    evidence: []
+    remaining:
+      - "Complete Svelte workflow, UI cutover, and operator-driven browser evidence."
+  - id: close-13
+    title: Add Windows execution evidence and close the cutover
+    status: pending
+    depends_on: [frontend-12]
+    evidence: []
+    remaining:
+      - "Add executing Windows CI, remove obsolete behavior, update docs, and record full/browser/provider evidence."
+  - id: final-review-14
+    title: Final security and mission review
+    status: pending
+    depends_on: [close-13]
+    evidence: []
+    remaining:
+      - "Resolve final review findings and audit every required closure evidence item before mission completion."

@@ -1,15 +1,17 @@
 <script lang="ts">
   import { getContext } from 'svelte';
-  import { Send } from '@lucide/svelte';
+  import { RefreshCw, Send } from '@lucide/svelte';
   import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
 
   const { instance, runtime, logs, actionPending, sendCommand } = getContext<ServerContext>(serverContextKey);
   let command = $state('');
-  let consoleElement = $state<HTMLDivElement>();
-  let followingTail = $state(true);
+  let consoleElement: HTMLDivElement | undefined;
+  let followingTail = true;
 
   let isOnline = $derived($runtime.status === 'online');
-  let logCount = $derived($logs.length);
+  let isPreparing = $derived($runtime.status === 'preparing' || $runtime.preparation?.state === 'running');
+  let preparationPercent = $derived($runtime.preparation?.percent ?? 0);
+  let preparationAction = $derived($runtime.preparation?.currentAction ?? 'Preparing Instance');
 
   type LogSegment = { text: string; classes: string };
   type FormatState = {
@@ -34,12 +36,23 @@
   };
   const formattingPattern = /\u001b\[([0-9;]*)m|\u00a7([0-9a-fk-or])/gi;
 
-  $effect(() => {
-    logCount;
-    if (!followingTail || !consoleElement) return;
-    const frame = requestAnimationFrame(() => consoleElement?.scrollTo({ top: consoleElement.scrollHeight }));
-    return () => cancelAnimationFrame(frame);
-  });
+  function attachConsole(node: HTMLDivElement) {
+    consoleElement = node;
+    let frame = 0;
+    const follow = () => {
+      if (!followingTail) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => node.scrollTo({ top: node.scrollHeight }));
+    };
+    const observer = new MutationObserver(follow);
+    observer.observe(node, { childList: true, subtree: true });
+    follow();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      if (consoleElement === node) consoleElement = undefined;
+    };
+  }
 
   function trackScroll() {
     if (!consoleElement) return;
@@ -137,11 +150,18 @@
   }
 </script>
 
-<div class="console" bind:this={consoleElement} onscroll={trackScroll}>
+{#if isPreparing}
+  <section class="preparation-status" role="status" aria-live="polite">
+    <div><RefreshCw size={15} class="spin" /><span><strong>Preparing before launch</strong><small>{preparationAction}</small></span><b>{preparationPercent}%</b></div>
+    <progress max="100" value={preparationPercent} aria-label={`Instance preparation ${preparationPercent}%`}>{preparationPercent}%</progress>
+  </section>
+{/if}
+
+<div class="console" {@attach attachConsole} onscroll={trackScroll}>
   {#if $logs.length > 0}
     {#each $logs as line, index (index)}
       <div class={['log-line', logTone(line)]}>
-        {#each formatLogLine(line) as segment}<span class={segment.classes}>{segment.text}</span>{/each}
+        {#each formatLogLine(line) as segment, segmentIndex (`${segment.text}:${segment.classes}:${segmentIndex}`)}<span class={segment.classes}>{segment.text}</span>{/each}
       </div>
     {/each}
   {:else}
@@ -149,10 +169,12 @@
       <div class={['server-glyph', { online: isOnline }]}>
         <div class="cube-top"></div><div class="cube-left"></div><div class="cube-right"></div>
       </div>
-      <div class="empty-kicker">{isOnline ? 'Process active' : $runtime.status === 'starting' ? 'Starting server' : 'Process at rest'}</div>
-      <h2>{isOnline ? 'Waiting for server output' : $runtime.status === 'starting' ? 'Preparing your world' : 'Your world is quiet'}</h2>
+      <div class="empty-kicker">{isOnline ? 'Process active' : isPreparing ? 'Preparing Instance' : $runtime.status === 'starting' ? 'Starting server' : 'Process at rest'}</div>
+      <h2>{isOnline ? 'Waiting for server output' : isPreparing ? preparationAction : $runtime.status === 'starting' ? 'Preparing your world' : 'Your world is quiet'}</h2>
       <p>
-        {#if !$instance.configured}
+        {#if isPreparing}
+          Rootlet is completing verified setup before it launches the process. Progress updates above come from the backend.
+        {:else if !$instance.configured}
           Open Instance and resolve the launch contract before starting this service.
         {:else if $runtime.status === 'starting'}
           The process is running. Rootlet is waiting for the server console or driver integration.
@@ -171,3 +193,18 @@
   <input bind:value={command} disabled={!isOnline} placeholder={isOnline ? 'Enter a server command' : 'Start the instance to use the console'} />
   <button disabled={!isOnline || !command.trim() || $actionPending} aria-label="Send command"><Send size={17} /></button>
 </form>
+
+<style>
+  .preparation-status { display: grid; gap: 8px; padding: 11px 16px; border-bottom: 1px solid var(--line); background: #88a9c60d; }
+  .preparation-status > div { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; color: var(--accent); }
+  .preparation-status span { display: grid; gap: 2px; }
+  .preparation-status strong { color: var(--text); font-size: .72rem; }
+  .preparation-status small { overflow: hidden; color: var(--muted); font-size: .65rem; text-overflow: ellipsis; white-space: nowrap; }
+  .preparation-status b { font: 700 .72rem ui-monospace, monospace; }
+  progress { width: 100%; height: 5px; overflow: hidden; border: 0; border-radius: 999px; background: var(--surface-soft); accent-color: var(--accent); }
+  progress::-webkit-progress-bar { background: var(--surface-soft); }
+  progress::-webkit-progress-value { background: var(--accent); }
+  progress::-moz-progress-bar { background: var(--accent); }
+  .spin { animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>

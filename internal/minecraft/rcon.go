@@ -22,6 +22,26 @@ type rconConnectionSettings struct {
 }
 
 func (m *Manager) Refresh(ctx context.Context) {
+	m.mu.Lock()
+	preparing := m.status == "preparing"
+	m.mu.Unlock()
+	if preparing {
+		return
+	}
+	if !m.rconCapable(ctx) {
+		_ = m.rconClient.Close()
+		m.mu.Lock()
+		m.rcon = RCONStatus{}
+		m.players = []string{}
+		if m.cmd == nil {
+			m.status = "offline"
+			m.stopDeadline = time.Time{}
+		} else if m.status == "starting" {
+			m.status = "online"
+		}
+		m.mu.Unlock()
+		return
+	}
 	now := time.Now()
 	m.mu.Lock()
 	if now.Sub(m.lastRCONCheck) < rconRefreshInterval {
@@ -85,6 +105,18 @@ func (m *Manager) Refresh(ctx context.Context) {
 		m.players = players
 	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) rconCapable(_ context.Context) bool {
+	m.mu.Lock()
+	owned := m.cmd != nil
+	minecraftKind := m.minecraftKind
+	m.mu.Unlock()
+	if owned {
+		return minecraftKind
+	}
+	document, _, err := m.instanceStore.Load()
+	return err == nil && document.Definition.Kind == DriverID
 }
 
 func (m *Manager) updateRCONFailure(status RCONStatus) {

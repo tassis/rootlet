@@ -8,8 +8,11 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	rootletinstance "github.com/tassis/rootlet/internal/instance"
 )
 
 func TestParsePlayerList(t *testing.T) {
@@ -77,6 +80,8 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 
 	root := t.TempDir()
 	port := listener.Addr().(*net.TCPAddr).Port
+	jar := "server.jar"
+	saveLocalDefinition(t, root, localJavaDefinition(DriverID, &rootletinstance.JavaProcess{Mode: "jar", JVMArgs: []string{}, Jar: &jar}, []string{}), rootletinstance.LocalState{Java: &rootletinstance.JavaLocalState{Runtime: "auto"}})
 	mustWrite(t, filepath.Join(root, "server.properties"), "enable-rcon=true\nrcon.password=secret\nrcon.port="+strconv.Itoa(port)+"\n")
 	manager, err := NewManager(root)
 	if err != nil {
@@ -109,8 +114,12 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 		t.Fatalf("status = %q, want online after external stop timeout", manager.Runtime().Status)
 	}
 
-	if err := manager.Stop(context.Background()); err != nil {
-		t.Fatalf("Stop() error = %v", err)
+	if err := manager.Stop(context.Background()); err == nil || !strings.Contains(err.Error(), "not owned") {
+		t.Fatalf("Stop() error = %v, want RCON-only ownership rejection", err)
+	}
+	settings := manager.rconSettings()
+	if _, err := manager.executeRCON(context.Background(), settings, "stop"); err != nil {
+		t.Fatalf("stop fake RCON server: %v", err)
 	}
 	select {
 	case <-done:
@@ -124,6 +133,20 @@ func TestRCONRefreshAndExternalStop(t *testing.T) {
 	manager.Refresh(context.Background())
 	if manager.Runtime().Status != "offline" {
 		t.Fatalf("status = %q, want offline", manager.Runtime().Status)
+	}
+}
+
+func TestRCONRefreshIsDisabledForNonMinecraftKind(t *testing.T) {
+	root := t.TempDir()
+	saveLocalDefinition(t, root, localExecDefinition("bin/server", "stop"), rootletinstance.LocalState{})
+	mustWrite(t, filepath.Join(root, "server.properties"), "enable-rcon=true\nrcon.password=secret\nrcon.port=1\n")
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	manager.Refresh(context.Background())
+	if runtime := manager.Runtime(); runtime.Status != "offline" || runtime.RCON.Enabled || runtime.RCON.Connected {
+		t.Fatalf("generic runtime unexpectedly probed Minecraft RCON: %+v", runtime)
 	}
 }
 

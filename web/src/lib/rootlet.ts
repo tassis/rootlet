@@ -1,6 +1,6 @@
 import type { Writable } from 'svelte/store';
 
-export type ServerStatus = 'online' | 'offline' | 'starting' | 'stopping';
+export type ServerStatus = 'online' | 'offline' | 'preparing' | 'starting' | 'stopping';
 
 export interface RCONStatus {
   enabled: boolean;
@@ -12,8 +12,82 @@ export interface RCONStatus {
   maxPlayers: number;
 }
 
-export type ReadinessState = 'ready' | 'missing' | 'blocked' | 'inactive' | 'unknown';
-export type SetupAction = 'manifest' | 'driver' | 'launch' | 'server' | 'eula' | 'rcon';
+export type ReadinessState = 'ready' | 'pending' | 'missing' | 'blocked' | 'inactive' | 'unknown';
+export type SetupAction = 'initialize' | 'import' | 'configuration' | 'export' | 'prepare' | 'server' | 'eula' | 'rcon';
+export type QuickSetupAction = Extract<SetupAction, 'server' | 'eula' | 'rcon'>;
+
+export interface Diagnostic {
+  severity: 'error' | 'warning';
+  code: string;
+  path: string;
+  message: string;
+}
+
+export type StopPolicy =
+  | { method: 'stdin'; command: string; timeoutSeconds: number }
+  | { method: 'terminate'; command: null; timeoutSeconds: number }
+  | { method: 'kill'; command: null; timeoutSeconds: null };
+
+export interface JavaProcess {
+  mode?: 'jar' | 'argfile';
+  minimumVersion: number | null;
+  initialHeap: string | null;
+  maximumHeap: string | null;
+  jvmArgs: string[];
+  jar?: string | null;
+  unixArgsFile?: string | null;
+  windowsArgsFile?: string | null;
+}
+
+export interface ScriptProcess {
+  unix: string | null;
+  windows: string | null;
+}
+
+export type ProcessDefinition =
+  | { family: 'java'; java: JavaProcess & { args: string[] }; stop: StopPolicy }
+  | { family: 'script'; script: ScriptProcess & { args: string[] }; stop: StopPolicy }
+  | { family: 'exec'; exec: { command: string; args: string[] }; stop: StopPolicy };
+
+export type SetupDefinition =
+  | { mode: 'managed'; managed: { installer: string | null }; hook?: never; external?: never }
+  | { mode: 'hook'; hook: { unix: string | null; windows: string | null; args: string[]; timeoutSeconds: number }; managed?: never; external?: never }
+  | { mode: 'external'; external: Record<string, never>; managed?: never; hook?: never };
+
+export interface InstanceDefinition {
+  name: string | null;
+  kind: string;
+  minecraft?: { version: string; platform: string; platformVersion: string | null };
+  setup: SetupDefinition;
+  process: ProcessDefinition;
+}
+
+export interface InstanceLocalState {
+  java: { runtime: string } | null;
+  setup: {
+    mode: 'managed' | 'hook' | 'external';
+    managed?: {
+      installerInput: {
+        source: 'provider' | 'path';
+        path: string | null;
+        sha256: string | null;
+        providerArtifact: { id: string; url: string; integrity: { algorithm: string; value: string } } | null;
+      };
+      generatedLaunch: { mode: 'jar' | 'argfile'; jar: string | null; unixArgsFile: string | null; windowsArgsFile: string | null } | null;
+      completed: boolean;
+    };
+    hook?: { fingerprint: string; unixSha256: string | null; windowsSha256: string | null; completedFingerprint: string | null };
+    external?: Record<string, never>;
+  };
+}
+
+export interface InstanceConfigurationStatus {
+  state: 'absent' | 'valid' | 'error';
+  exists: boolean;
+  revision: string | null;
+  path: string;
+  diagnostics: Diagnostic[];
+}
 
 export interface DriverDescriptor {
   id?: string;
@@ -21,17 +95,12 @@ export interface DriverDescriptor {
   capabilities: string[];
 }
 
-export interface ManifestStatus {
-  exists: boolean;
-  valid: boolean;
-  error?: string;
-}
-
 export interface LaunchSummary {
   ready: boolean;
   type?: string;
   java?: string;
   javaRuntime?: string;
+  javaRuntimeSelection?: string;
   javaSource?: string;
   javaVendor?: string;
   javaRuntimeVersion?: string;
@@ -43,6 +112,7 @@ export interface LaunchSummary {
   target?: string;
   resolvedCommand: string[];
   error?: string;
+  warnings: string[];
 }
 
 export interface ReadinessCheck {
@@ -51,6 +121,7 @@ export interface ReadinessCheck {
   label: string;
   detail?: string;
   action?: SetupAction;
+  optional?: boolean;
 }
 
 export interface InstanceFact {
@@ -58,16 +129,56 @@ export interface InstanceFact {
   value: string;
 }
 
+export interface PreparationPlanStep {
+  id: string;
+  label: string;
+  detail: string;
+  decision: 'run' | 'conditional' | 'skip' | 'blocked';
+}
+
+export interface PreparationStep extends PreparationPlanStep {
+  state: 'pending' | 'running' | 'completed' | 'skipped' | 'failed';
+  completed?: number;
+  total?: number;
+  unit?: 'bytes';
+}
+
+export interface PreparationProgress {
+  attempt: number;
+  state: 'running' | 'succeeded' | 'failed';
+  currentStep?: string;
+  currentAction: string;
+  percent: number;
+  steps: PreparationStep[];
+}
+
 export interface Instance {
   name: string;
   version?: string;
   root: string;
-  manifest: ManifestStatus;
+  configuration: InstanceConfigurationStatus;
   driver: DriverDescriptor;
   launch: LaunchSummary;
   readiness: ReadinessCheck[];
   facts: InstanceFact[];
+  preparationPlan: PreparationPlanStep[];
   configured: boolean;
+  deployment: {
+    state: 'uninitialized' | 'pending' | 'failed' | 'ready';
+    mode?: string;
+    platform?: string;
+    version?: string;
+    artifact?: { id: string; algorithm: string; digest: string };
+    generatedMode?: string;
+    preparationError?: string;
+  };
+  initialization: {
+    state: 'loading' | 'empty' | 'manifest-detected' | 'local-error' | 'ready';
+    manifestExists: boolean;
+    manifestValid: boolean;
+    manifestInspectError?: string;
+    manifestDiagnostics: Diagnostic[];
+  };
 }
 
 export interface Runtime {
@@ -77,6 +188,7 @@ export interface Runtime {
   maxPlayers: number;
   players: string[];
   rcon: RCONStatus;
+  preparation?: PreparationProgress;
 }
 
 export interface LogBatch {
@@ -89,17 +201,21 @@ export interface LogBatch {
 export const fallbackInstance: Instance = {
   name: 'Server Instance',
   root: 'Connecting...',
-  manifest: { exists: false, valid: false },
+  configuration: { state: 'absent', exists: false, revision: null, path: '.rootlet/instance.json', diagnostics: [] },
   driver: { capabilities: [] },
   launch: {
     ready: false,
     jvmArgs: [],
     serverArgs: [],
-    resolvedCommand: []
+    resolvedCommand: [],
+    warnings: []
   },
   readiness: [],
   facts: [],
-  configured: false
+  preparationPlan: [],
+  configured: false,
+  deployment: { state: 'uninitialized' },
+  initialization: { state: 'loading', manifestExists: false, manifestValid: false, manifestDiagnostics: [] }
 };
 
 export const fallbackRuntime: Runtime = {
@@ -121,8 +237,11 @@ export interface ServerContext {
   loading: Writable<boolean>;
   actionPending: Writable<boolean>;
   settingsDirty: Writable<boolean>;
+  configurationVersion: Writable<number>;
   refreshAll: () => Promise<void>;
   refreshInstance: () => Promise<void>;
+  initializeInstance: () => Promise<void>;
+  prepareInstance: () => Promise<boolean>;
   serverAction: (action: 'start' | 'stop') => Promise<boolean>;
   sendCommand: (command: string) => Promise<boolean>;
 }

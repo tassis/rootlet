@@ -1,4 +1,12 @@
-import type { Instance, LogBatch, Runtime } from '#lib/rootlet.ts';
+import type {
+  Diagnostic,
+  Instance,
+  InstanceDefinition,
+  InstanceLocalState,
+  LogBatch,
+  ReadinessCheck,
+  Runtime
+} from '#lib/rootlet.ts';
 import { apiRequest } from '#lib/api/client.ts';
 
 export interface SettingOption {
@@ -34,40 +42,40 @@ export interface ServerSettingsUpdate {
   revision: string;
 }
 
-export interface MinecraftLaunchSettings {
-  type: 'jar' | 'argfile';
-  java?: string;
-  javaRuntime?: string;
-  javaVersion?: number;
-  jar?: string;
-  unixArgsFile?: string;
-  windowsArgsFile?: string;
-  initialMemory: string;
-  maximumMemory: string;
-  jvmArgs?: string[];
-  serverArgs?: string[];
+export interface InstanceConfigurationDocument {
+  state: 'absent' | 'valid' | 'error';
+  exists: boolean;
+  definition: InstanceDefinition | null;
+  local: InstanceLocalState | null;
+  revision: string | null;
+  configurationPath: string;
+  diagnostics: Diagnostic[];
 }
 
-export interface CustomLaunchSettings {
-  command: string;
-  args?: string[];
-  workingDirectory: string;
-  stopCommand: string;
+export interface InstanceConfigurationUpdate {
+  expectedExists: boolean;
+  revision: string | null;
+  definition: InstanceDefinition;
+  local: InstanceLocalState;
 }
 
-export interface InstanceSettingsDocument {
-  driver: string;
-  editable: boolean;
-  minecraft?: MinecraftLaunchSettings;
-  custom?: CustomLaunchSettings;
-  revision: string;
+export interface InstanceExportPreview {
+  content: string;
+  localRevision: string;
+  destinationExists: boolean;
+  destinationRevision: string | null;
 }
 
-export interface InstanceSettingsUpdate {
-  driver: 'minecraft-java' | 'custom';
-  minecraft?: MinecraftLaunchSettings;
-  custom?: CustomLaunchSettings;
-  revision: string;
+export interface InstanceExportOverwrite {
+  localRevision: string;
+  expectedDestinationExists: boolean;
+  destinationRevision: string | null;
+  confirmOverwrite: true;
+}
+
+export interface ScriptCandidate {
+  path: string;
+  platform: 'unix' | 'windows';
 }
 
 export interface RootletJavaSettings {
@@ -121,14 +129,25 @@ export interface JavaCatalog {
   tipVersion: number;
 }
 
+export interface MinecraftVersionCatalog {
+  latestRelease: string;
+  versions: string[];
+  stale: boolean;
+}
+
 const routes = {
   instance: '/api/v1/instance',
   rootletSettings: '/api/v1/settings',
-  instanceSettings: '/api/v1/instance/settings',
+  instanceConfiguration: '/api/v1/instance/configuration',
+  instanceBootstrap: '/api/v1/instance/bootstrap',
+  instanceExport: '/api/v1/instance/export',
+  scriptCandidates: '/api/v1/instance/script-candidates',
   javaInventory: '/api/v1/java/inventory',
   javaCatalog: '/api/v1/java/catalog',
   javaInstall: '/api/v1/java/install',
+  minecraftVersions: '/api/v1/minecraft/versions',
   runtime: '/api/v1/instance/runtime',
+  prepare: '/api/v1/instance/prepare',
   logs: (after: number) => `/api/v1/instance/logs?${new URLSearchParams({ after: String(after) })}`,
   action: (action: 'start' | 'stop') => `/api/v1/instance/${action}`,
   command: '/api/v1/instance/command',
@@ -136,20 +155,59 @@ const routes = {
   acceptEula: '/api/v1/setup/eula'
 };
 
-export function getInstance() {
-  return apiRequest<Instance>(routes.instance, undefined, 'Instance request failed');
+export function getInstance(inspectManifest = false) {
+  const target = inspectManifest ? `${routes.instance}?${new URLSearchParams({ inspectManifest: 'true' })}` : routes.instance;
+  return apiRequest<Instance>(target, undefined, 'Instance request failed').then((instance) => ({
+    ...instance,
+    readiness: instance.readiness.map((check) => check.action === ('bootstrap' as string) ? { ...check, action: 'initialize' as const } : check)
+  }));
 }
 
-export function getInstanceSettings() {
-  return apiRequest<InstanceSettingsDocument>(routes.instanceSettings, undefined, 'Unable to load instance settings');
+export function getInstanceConfiguration() {
+  return apiRequest<InstanceConfigurationDocument>(routes.instanceConfiguration, undefined, 'Unable to load instance configuration');
 }
 
-export function saveInstanceSettings(update: InstanceSettingsUpdate) {
-  return apiRequest<InstanceSettingsDocument>(routes.instanceSettings, {
+export function saveInstanceConfiguration(update: InstanceConfigurationUpdate) {
+  return apiRequest<InstanceConfigurationDocument>(routes.instanceConfiguration, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(update)
-  }, 'Unable to save instance settings');
+  }, 'Unable to save instance configuration');
+}
+
+export type InstanceBootstrapRequest = { source: 'root'; javaRuntime?: string } | { source: 'upload'; content: string; javaRuntime?: string };
+
+export function bootstrapInstance(request: InstanceBootstrapRequest) {
+  return apiRequest<{ configuration: InstanceConfigurationDocument; readiness: ReadinessCheck[] }>(routes.instanceBootstrap, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  }, 'Unable to initialize the instance');
+}
+
+export function getInstanceExport() {
+  return apiRequest<InstanceExportPreview>(routes.instanceExport, undefined, 'Unable to preview instance export');
+}
+
+export function overwriteInstanceExport(request: InstanceExportOverwrite) {
+  return apiRequest<InstanceExportPreview>(routes.instanceExport, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  }, 'Unable to overwrite instance.toml');
+}
+
+export function downloadInstanceExport(preview: InstanceExportPreview, filename = 'instance.toml') {
+  const url = URL.createObjectURL(new Blob([preview.content], { type: 'application/toml;charset=utf-8' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
+export function getScriptCandidates() {
+  return apiRequest<{ candidates: ScriptCandidate[] }>(routes.scriptCandidates, undefined, 'Unable to discover launch scripts');
 }
 
 export function getRootletSettings() {
@@ -180,6 +238,10 @@ export function installJavaRuntime(major: number) {
   }, `Unable to install Temurin ${major}`);
 }
 
+export function getMinecraftVersions() {
+  return apiRequest<MinecraftVersionCatalog>(routes.minecraftVersions, undefined, 'Unable to load Minecraft releases from Mojang');
+}
+
 export function getRuntime() {
   return apiRequest<Runtime>(routes.runtime, undefined, 'Runtime request failed');
 }
@@ -190,6 +252,10 @@ export function getServerLogs(after: number) {
 
 export function runServerAction(action: 'start' | 'stop') {
   return apiRequest<{ message: string }>(routes.action(action), { method: 'POST' }, `${action} failed`);
+}
+
+export function prepareInstance() {
+  return apiRequest<{ message: string }>(routes.prepare, { method: 'POST' }, 'Preparation failed');
 }
 
 export function sendServerCommand(command: string) {

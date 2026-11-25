@@ -1,0 +1,13 @@
+schema_version = 1
+kind = "minecraft-java"
+
+[setup]
+mode = "managed"
+
+[minecraft]
+version = "1.21.1"
+platform = "vanilla"
+
+[process.java]
+jvm_args = []
+args = []

@@ -1,0 +1,13 @@
+schema_version = 1
+kind = "generic-server"
+future = true
+
+[setup]
+mode = "external"
+
+[process.exec]
+command = "server"
+args = []
+
+[process.stop]
+method = "kill"

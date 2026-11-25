@@ -2,6 +2,7 @@ package minecraft
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,28 +11,42 @@ import (
 	"testing"
 	"time"
 
+	rootletinstance "github.com/tassis/rootlet/internal/instance"
 	runtimejava "github.com/tassis/rootlet/internal/java"
 	rootsettings "github.com/tassis/rootlet/internal/settings"
 )
 
+func TestPublicPreparationErrorSanitizesJavaFailures(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "installer unavailable", err: fmt.Errorf("wrapped: %w", errJavaInstallerUnavailable), want: "automatic installation is unavailable"},
+		{name: "install locked", err: fmt.Errorf("wrapped: %w", runtimejava.ErrInstallLocked), want: "Another Java installation is in progress"},
+		{name: "integrity", err: &runtimejava.IntegrityError{Message: "/private/archive mismatch"}, want: "failed integrity verification"},
+		{name: "external", err: &runtimejava.ExternalError{Op: "download https://private.example", Err: errors.New("token=secret")}, want: "could not be downloaded"},
+		{name: "validation", err: &runtimejava.ValidationError{Message: "/private/java failed"}, want: "did not pass local validation"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			message := publicPreparationError(test.err)
+			if !strings.Contains(message, test.want) || strings.Contains(message, "private") || strings.Contains(message, "secret") {
+				t.Fatalf("publicPreparationError() = %q, want sanitized message containing %q", message, test.want)
+			}
+		})
+	}
+}
+
 func TestInstanceDiscoversMinecraftRoot(t *testing.T) {
 	root := t.TempDir()
-	java := fakeJavaExecutable(t, root)
+	fakeJavaExecutable(t, root)
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
 	mustWrite(t, filepath.Join(root, "forge-installer.jar"), "installer")
 	mustWrite(t, filepath.Join(root, "server.properties"), "motd=Test Server\nserver-port=25570\nmax-players=12\n")
 	mustWrite(t, filepath.Join(root, "eula.txt"), "eula=true\n")
-	writeRootletManifest(t, root, withJava(`
-schema_version = 1
-[service]
-name = "Test Server"
-type = "minecraft-java"
-[launch]
-type = "jar"
-jar = "server.jar"
-initial_memory = "1G"
-maximum_memory = "2G"
-`, java))
+	jar, initial, maximum := "server.jar", "1G", "2G"
+	saveJavaTestDefinition(t, root, "Test Server", &rootletinstance.JavaProcess{Mode: "jar", InitialHeap: &initial, MaximumHeap: &maximum, JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 
 	manager, err := NewManager(root)
 	if err != nil {
@@ -51,19 +66,12 @@ maximum_memory = "2G"
 
 func TestInstanceRCONReadinessUsesConfigurationNotConnection(t *testing.T) {
 	root := t.TempDir()
-	java := fakeJavaExecutable(t, root)
+	fakeJavaExecutable(t, root)
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
 	mustWrite(t, filepath.Join(root, "server.properties"), "enable-rcon=true\nrcon.password=secret\nrcon.port=25575\n")
 	mustWrite(t, filepath.Join(root, "eula.txt"), "eula=true\n")
-	writeRootletManifest(t, root, withJava(`
-schema_version = 1
-[service]
-name = "RCON Server"
-type = "minecraft-java"
-[launch]
-type = "jar"
-jar = "server.jar"
-`, java))
+	jar := "server.jar"
+	saveJavaTestDefinition(t, root, "RCON Server", &rootletinstance.JavaProcess{Mode: "jar", JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 
 	manager, err := NewManager(root)
 	if err != nil {
@@ -75,6 +83,9 @@ jar = "server.jar"
 	if state := readinessState(manager.Instance().Readiness, "rcon"); state != "ready" {
 		t.Fatalf("RCON readiness = %q, want ready for complete configuration", state)
 	}
+	if check := readinessCheck(manager.Instance().Readiness, "rcon"); check == nil || !check.Optional {
+		t.Fatalf("RCON readiness = %#v, want optional launch-independent check", check)
+	}
 
 	mustWrite(t, filepath.Join(root, "server.properties"), "enable-rcon=true\nrcon.port=invalid\n")
 	if state := readinessState(manager.Instance().Readiness, "rcon"); state != "blocked" {
@@ -85,6 +96,15 @@ jar = "server.jar"
 	if state := readinessState(manager.Instance().Readiness, "rcon"); state != "inactive" {
 		t.Fatalf("RCON readiness = %q, want inactive when disabled", state)
 	}
+}
+
+func readinessCheck(checks []ReadinessCheck, id string) *ReadinessCheck {
+	for index := range checks {
+		if checks[index].ID == id {
+			return &checks[index]
+		}
+	}
+	return nil
 }
 
 func TestLogBufferReturnsIncrementalBatchesAndResetsExpiredCursor(t *testing.T) {
@@ -145,6 +165,30 @@ func TestSendCommandRequiresRunningServer(t *testing.T) {
 	}
 }
 
+func TestPrepareNeverStartsExternalProcess(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(root, "started")
+	command := filepath.Join(root, "server")
+	mustWrite(t, command, "#!/bin/sh\ntouch \""+marker+"\"\n")
+	if err := os.Chmod(command, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saveLocalDefinition(t, root, localExecDefinition("server", "stop"), rootletinstance.LocalState{})
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Prepare(); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	if runtime := manager.Runtime(); runtime.Status != "offline" || runtime.PID != 0 {
+		t.Fatalf("Runtime() after Prepare = %+v", runtime)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("Prepare executed the server process: %v", err)
+	}
+}
+
 func TestInstanceAndRuntimeUseEmptyCollections(t *testing.T) {
 	manager, err := NewManager(t.TempDir())
 	if err != nil {
@@ -158,98 +202,37 @@ func TestInstanceAndRuntimeUseEmptyCollections(t *testing.T) {
 	}
 }
 
-func TestInstanceReportsMissingManifestWithoutFailingManager(t *testing.T) {
+func TestInstanceReportsMissingConfigurationWithoutFailingManager(t *testing.T) {
 	manager, err := NewManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	instance := manager.Instance()
-	if instance.Manifest.Exists || instance.Manifest.Valid || instance.Configured {
-		t.Fatalf("Instance() = %+v, want unconfigured missing manifest", instance)
+	if instance.Configured {
+		t.Fatalf("Instance() = %+v, want unconfigured missing local configuration", instance)
 	}
-	if len(instance.Readiness) != 1 || instance.Readiness[0].ID != "manifest" || instance.Readiness[0].State != "missing" || instance.Readiness[0].Action != "manifest" {
+	if len(instance.Readiness) != 1 || instance.Readiness[0].ID != "configuration" || instance.Readiness[0].State != "missing" || instance.Readiness[0].Action != "bootstrap" {
 		t.Fatalf("Readiness = %+v", instance.Readiness)
 	}
 }
 
-func TestInstanceKeepsValidManifestWhenLaunchIsBlocked(t *testing.T) {
+func TestInstanceKeepsValidConfigurationWhenLaunchIsBlocked(t *testing.T) {
 	root := t.TempDir()
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-name = "Broken Pack"
-type = "minecraft-java"
-[launch]
-type = "jar"
-jar = "missing.jar"
-`)
+	jar := "missing.jar"
+	saveJavaTestDefinition(t, root, "Broken Pack", &rootletinstance.JavaProcess{Mode: "jar", JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 	manager, err := NewManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	instance := manager.Instance()
-	if !instance.Manifest.Valid || instance.Configured || instance.Launch.Ready {
-		t.Fatalf("Instance() = %+v, want valid manifest and blocked launch", instance)
+	if instance.Configuration.State != ConfigurationValid || instance.Configured || instance.Launch.Ready {
+		t.Fatalf("Instance() = %+v, want valid configuration and blocked launch", instance)
 	}
 	if instance.Launch.Error == "" {
 		t.Fatal("Instance() did not expose the launch validation error")
 	}
-	if action := readinessAction(instance.Readiness, "launch"); action != "launch" {
-		t.Fatalf("launch readiness action = %q, want launch", action)
-	}
-}
-
-func TestInstanceSettingsPersistManifest(t *testing.T) {
-	root := t.TempDir()
-	java := fakeJavaExecutable(t, root)
-	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-jar = "server.jar"
-initial_memory = "1G"
-maximum_memory = "4G"
-`)
-	manager, err := NewManager(root)
-	if err != nil {
-		t.Fatalf("NewManager() error = %v", err)
-	}
-	settings, err := manager.InstanceSettings()
-	if err != nil {
-		t.Fatalf("InstanceSettings() error = %v", err)
-	}
-	updated, err := manager.UpdateInstanceSettings(InstanceSettingsUpdate{
-		Driver: settings.Driver,
-		Minecraft: &LaunchConfig{
-			Type:          settings.Minecraft.Type,
-			Java:          java,
-			Jar:           settings.Minecraft.Jar,
-			InitialMemory: "2G",
-			MaximumMemory: "8G",
-			JVMArgs:       settings.Minecraft.JVMArgs,
-			ServerArgs:    settings.Minecraft.ServerArgs,
-		},
-		Revision: settings.Revision,
-	})
-	if err != nil {
-		t.Fatalf("UpdateInstanceSettings() error = %v", err)
-	}
-	if updated.Minecraft.Java != java || updated.Minecraft.InitialMemory != "2G" || updated.Minecraft.MaximumMemory != "8G" {
-		t.Fatalf("updated settings = %+v", updated)
-	}
-	instance := manager.Instance()
-	if !instance.Configured || instance.Launch.InitialMemory != "2G" || instance.Launch.MaximumMemory != "8G" {
-		t.Fatalf("Instance() did not apply overrides: %+v", instance.Launch)
-	}
-	data, err := os.ReadFile(filepath.Join(root, "rootlet.toml"))
-	if err != nil {
-		t.Fatalf("read rootlet.toml: %v", err)
-	}
-	if !strings.Contains(string(data), `initial_memory = "2G"`) || !strings.Contains(string(data), `maximum_memory = "8G"`) {
-		t.Fatalf("rootlet.toml = %s", data)
+	if action := readinessAction(instance.Readiness, "launch"); action != "configuration" {
+		t.Fatalf("launch readiness action = %q, want configuration", action)
 	}
 }
 
@@ -261,14 +244,8 @@ func TestManagerAutoPrefersManagedJava(t *testing.T) {
 	}
 	writeProbeJava(t, java, 21, false)
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-jar = "server.jar"
-`)
+	jar := "server.jar"
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "jar", JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 
 	manager, err := NewManager(root)
 	if err != nil {
@@ -286,15 +263,8 @@ func TestManagerReloadsEffectiveManagedJavaDirectory(t *testing.T) {
 	writeProbeJava(t, defaultJava, 21, false)
 	writeProbeJava(t, customJava, 21, false)
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-java_runtime = "managed:temurin-21"
-jar = "server.jar"
-`)
+	jar := "server.jar"
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "jar", JVMArgs: []string{}, Jar: &jar}, nil, "managed:temurin-21")
 	manager, err := NewManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
@@ -326,16 +296,8 @@ func TestInstanceAndStartUseSameJavaResolver(t *testing.T) {
 	executable := filepath.Join(root, "managed-java")
 	writeProbeJava(t, executable, 21, true)
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-java_runtime = "auto"
-java_version = 21
-jar = "server.jar"
-`)
+	jar, minimum := "server.jar", 21
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "jar", MinimumVersion: &minimum, JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 	provider := &staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
 		ID: runtimejava.ManagedID(21), Source: runtimejava.SourceManaged, Executable: executable, Major: 21, Valid: true,
 	}}}}
@@ -344,8 +306,11 @@ jar = "server.jar"
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	manager.SetJavaRuntimeInventory(provider)
+	if err := manager.AcceptEULA(); err != nil {
+		t.Fatal(err)
+	}
 	instance := manager.Instance()
-	if !instance.Launch.Ready || instance.Launch.Java != executable || instance.Launch.JavaRuntime != runtimejava.ManagedID(21) {
+	if !instance.Launch.Ready || instance.Launch.Java != executable || instance.Launch.JavaRuntime != runtimejava.ManagedID(21) || instance.Launch.JavaRuntimeSelection != "auto" {
 		t.Fatalf("Instance() launch = %+v", instance.Launch)
 	}
 	if err := manager.Start(); err != nil {
@@ -363,19 +328,36 @@ jar = "server.jar"
 	}
 }
 
+func TestInstanceRescansJavaInventoryAfterRuntimeAppears(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
+	jar, minimum := "server.jar", 21
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "jar", MinimumVersion: &minimum, JVMArgs: []string{}, Jar: &jar}, nil, "auto")
+	provider := &staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{}}}
+	manager, err := NewManager(root)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	manager.SetJavaRuntimeInventory(provider)
+	if instance := manager.Instance(); instance.Launch.Ready || !strings.Contains(instance.Launch.Error, "no compatible local Java runtime") {
+		t.Fatalf("Instance() before Java appears = %+v", instance.Launch)
+	}
+	provider.inventory = runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: "system:existing-java", Source: runtimejava.SourceSystem, Executable: "/existing/java", Major: 21, Valid: true,
+	}}}
+	if instance := manager.Instance(); !instance.Launch.Ready || instance.Launch.JavaRuntime != "system:existing-java" {
+		t.Fatalf("Instance() after Java appears = %+v, want rediscovered existing runtime", instance.Launch)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("local inventory calls = %d, want a fresh scan for each readiness request", provider.calls)
+	}
+}
+
 func TestReadinessAndStartReportSameIncompatibleRuntime(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "server.jar"), "jar")
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "jar"
-java_runtime = "auto"
-java_version = 21
-jar = "server.jar"
-`)
+	jar, minimum := "server.jar", 21
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "jar", MinimumVersion: &minimum, JVMArgs: []string{}, Jar: &jar}, nil, "auto")
 	provider := &staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
 		ID: runtimejava.ManagedID(17), Source: runtimejava.SourceManaged, Executable: "/java17", Major: 17, Valid: true,
 	}}}}
@@ -384,6 +366,9 @@ jar = "server.jar"
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	manager.SetJavaRuntimeInventory(provider)
+	if err := manager.AcceptEULA(); err != nil {
+		t.Fatal(err)
+	}
 	readinessError := manager.Instance().Launch.Error
 	startErr := manager.Start()
 	if readinessError == "" || startErr == nil || !strings.Contains(startErr.Error(), readinessError) {
@@ -407,28 +392,25 @@ func TestServerLifecycle(t *testing.T) {
 	if err := os.Chmod(fakeJava, 0o700); err != nil {
 		t.Fatalf("chmod fake java: %v", err)
 	}
-	writeRootletManifest(t, root, withJava(`
-schema_version = 1
-[service]
-type = "minecraft-java"
-[launch]
-type = "argfile"
-unix_args_file = "libraries/neoforge/unix_args.txt"
-initial_memory = "1G"
-maximum_memory = "2G"
-server_args = ["nogui"]
-`, fakeJava))
+	initial, maximum, unixArgs := "1G", "2G", "libraries/neoforge/unix_args.txt"
+	saveJavaTestDefinition(t, root, "", &rootletinstance.JavaProcess{Mode: "argfile", InitialHeap: &initial, MaximumHeap: &maximum, JVMArgs: []string{}, UnixArgsFile: &unixArgs}, []string{"nogui"}, "managed:temurin-21")
 
 	manager, err := NewManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
-	instance := manager.Instance()
-	if action := readinessAction(instance.Readiness, "driver"); action != "driver" {
-		t.Fatalf("driver readiness action = %q, want driver", action)
+	manager.SetJavaRuntimeInventory(&staticJavaInventory{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
+		ID: runtimejava.ManagedID(21), Source: runtimejava.SourceManaged, Executable: fakeJava, Major: 21, Valid: true,
+	}}}})
+	if err := manager.AcceptEULA(); err != nil {
+		t.Fatal(err)
 	}
-	if action := readinessAction(instance.Readiness, "launch"); action != "launch" {
-		t.Fatalf("launch readiness action = %q, want launch", action)
+	instance := manager.Instance()
+	if action := readinessAction(instance.Readiness, "configuration"); action != "configuration" {
+		t.Fatalf("configuration readiness action = %q, want configuration", action)
+	}
+	if action := readinessAction(instance.Readiness, "launch"); action != "configuration" {
+		t.Fatalf("launch readiness action = %q, want configuration", action)
 	}
 	if err := manager.Start(); err != nil {
 		t.Fatalf("Start() error = %v", err)
@@ -455,7 +437,7 @@ server_args = ["nogui"]
 		t.Fatal("server did not stop before the deadline")
 	}
 	logs := strings.Join(manager.Logs(0).Lines, "\n")
-	if !strings.Contains(logs, "args:-Xms1G -Xmx2G @libraries/neoforge/unix_args.txt nogui") || !strings.Contains(logs, "got:list") || !strings.Contains(logs, "got:stop") {
+	if !strings.Contains(logs, "args:-Xms1G -Xmx2G @"+filepath.Join(root, filepath.FromSlash(preparationStagingDirectory), "target-")) || !strings.Contains(logs, ".txt nogui") || !strings.Contains(logs, "got:list") || !strings.Contains(logs, "got:stop") {
 		t.Fatalf("server did not receive commands; logs:\n%s", logs)
 	}
 }
@@ -466,24 +448,15 @@ func TestCustomServerLifecycle(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "run"), 0o700); err != nil {
-		t.Fatalf("create working directory: %v", err)
-	}
 	executable := filepath.Join(root, "custom-server")
 	mustWrite(t, executable, "#!/bin/sh\necho args:$*\necho cwd:$(pwd)\nwhile IFS= read -r line; do\n  echo got:$line\n  [ \"$line\" = quit ] && exit 0\ndone\n")
 	if err := os.Chmod(executable, 0o700); err != nil {
 		t.Fatalf("chmod custom server: %v", err)
 	}
-	writeRootletManifest(t, root, `
-schema_version = 1
-[service]
-type = "custom"
-[launch]
-command = "./custom-server"
-args = ["serve", "--safe"]
-working_directory = "run"
-stop_command = "quit"
-`)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	definition := localExecDefinition("custom-server", "quit")
+	definition.Process.Exec.Args = []string{"serve", "--safe"}
+	saveLocalDefinition(t, root, definition, rootletinstance.LocalState{})
 
 	manager, err := NewManager(root)
 	if err != nil {
@@ -506,7 +479,7 @@ stop_command = "quit"
 		time.Sleep(10 * time.Millisecond)
 	}
 	logs := strings.Join(manager.Logs(0).Lines, "\n")
-	if !strings.Contains(logs, "args:serve --safe") || !strings.Contains(logs, "cwd:"+filepath.Join(root, "run")) || !strings.Contains(logs, "got:quit") {
+	if !strings.Contains(logs, "args:serve --safe") || !strings.Contains(logs, "cwd:"+root) || !strings.Contains(logs, "got:quit") {
 		t.Fatalf("custom server did not receive its launch contract; logs:\n%s", logs)
 	}
 }
@@ -527,6 +500,15 @@ func readinessAction(checks []ReadinessCheck, id string) string {
 		}
 	}
 	return ""
+}
+
+func readinessIndex(checks []ReadinessCheck, id string) int {
+	for index, check := range checks {
+		if check.ID == id {
+			return index
+		}
+	}
+	return len(checks)
 }
 
 func mustWrite(t *testing.T, path, content string) {
@@ -559,4 +541,30 @@ func writeProbeJava(t *testing.T, path string, major int, lifecycle bool) {
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatalf("chmod Java: %v", err)
 	}
+}
+
+func fakeJavaExecutable(t *testing.T, root string) string {
+	t.Helper()
+	path := filepath.Join(root, javaExecutableNameForTest())
+	writeProbeJava(t, path, 21, false)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return path
+}
+
+func saveJavaTestDefinition(t *testing.T, root, name string, java *rootletinstance.JavaProcess, args []string, runtimeID string) {
+	t.Helper()
+	args = nonNilStrings(args)
+	definition := localJavaDefinition(DriverID, java, args)
+	definition.Name = stringPointerIfSet(name)
+	saveLocalDefinition(t, root, definition, rootletinstance.LocalState{Java: &rootletinstance.JavaLocalState{Runtime: runtimeID}})
+}
+
+type staticJavaInventory struct {
+	inventory runtimejava.Inventory
+	calls     int
+}
+
+func (p *staticJavaInventory) LocalInventory(context.Context) (runtimejava.Inventory, error) {
+	p.calls++
+	return p.inventory, nil
 }
