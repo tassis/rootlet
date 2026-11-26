@@ -4,7 +4,7 @@ brief: .ramblings/briefs/2026-11-25-game-neutral-core.md
 status: completed
 active_task: null
 updated_at: '2026-11-26'
-next_action: Task20 已完成並經使用者確認；本輪變更依指示提交。部署新版需重建並重啟實際 binary，既有格式／使用邊界限制不變。
+next_action: Task21–23 已完成並經使用者確認，本輪 backend 整理依指示提交；API fingerprint 不變。部署新版需重建並重啟實際 binary。
 blockers: []
 decisions:
   format_cutover: confirmed_direct_unreleased_change_keep_toml_schema1_json_format2_no_legacy_migration
@@ -19,6 +19,8 @@ decisions:
   minecraft_creation_methods_refinement: managed_jar_script_only_executable_retained_for_generic_and_underlying_runtime
   creation_java_runtime: managed_auto_without_controls_jar_inline_selector_and_shared_library_existing_values_preserved
   minimum_java_version_ui: no_manual_input_in_create_or_editor_preserve_existing_metadata_and_provider_requirements
+  http_file_grouping: resource_handler_with_own_dtos_views_and_projections_only_openapi_and_shared_helpers_errors_separate
+  openapi_construction: private_struct_builder_methods_not_many_package_level_schema_helpers
 locked_requirements:
   - kind_selects_same_named_root_table
   - provider_owns_game_types_validation_defaults_and_catalog_rules
@@ -40,6 +42,49 @@ locked_requirements:
   - cross_layer_game_cases_belong_to_integration
   - no_publication
 tasks:
+  - id: 23
+    title: 私有 struct builder 收束 OpenAPI schema helpers
+    status: completed
+    depends_on: [22]
+    evidence:
+      - instance_openapi.go now owns a per-document lifecycleSchemaBuilder with build/reference/variant/processVariant/nonNullable/null/markerObject/variantWithProperties/selectedProperties/opaqueObject/partialObject methods. Only the existing configureLifecycleOpenAPI entry remains a package-level function; no extra files or exported API added.
+      - nonNullable retains a shallow copy before changing Nullable; variant/property selection still allocate independent maps with unchanged child references. Document-specific builder lifetime and schema initialization/precompute/injection order are preserved.
+      - gofmt, go test ./..., go test -race ./internal/httpapi ./internal/app, go vet ./... and git diff --check passed. Existing tests/expectations and frontend source remain unchanged.
+      - go build -o /tmp/opencode/rootlet-schema-builder ./cmd/rootlet passed. Canonical OpenAPI SHA256 remains634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4 with22 paths and68 schemas, matching ac2ad78/Task21/Task22. Isolated capture process exited.
+    notes:
+      - Implements the user's explicit struct-scoping preference rather than adding more package-level constructor/option functions or a fluent framework. No endpoint behavior, runtime policy, frontend change, new browser/make-test run, commit or service restart claimed.
+  - id: 22
+    title: DTO 與 views 回歸 resource handler 分組
+    status: completed
+    depends_on: [21]
+    evidence:
+      - Instance DTOs, configuration/export response mapping and resource-specific sanitization are colocated with instanceHandler in instance.go; redundant instance_types.go and instance_views.go removed. Provider projection/update helpers are back in provider.go and provider_projection.go removed.
+      - instance_openapi.go remains separate. Generic string/argument/diagnostic-path sanitization lives in sanitization.go; shared error mapping lives in errors.go. Provider settings already groups its DTOs/mapping/methods together. Existing handler structs, composition and read-safety cleanup retained unchanged.
+      - gofmt, go test ./..., go test -race ./internal/httpapi ./internal/app, go vet ./... and git diff --check passed. Existing tests/expectations and frontend source were not modified.
+      - go build -o /tmp/opencode/rootlet-backend-grouped ./cmd/rootlet passed. Canonical OpenAPI SHA256 remains634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4 with22 paths and68 schemas, identical to ac2ad78 and Task21. Isolated fingerprint process exited after capture.
+    notes:
+      - User preference supersedes Task21's technical-type file split; resource cohesion takes priority over minimizing handler-file line count. This round moves declarations/functions only and adds no abstraction or behavior.
+      - No new frontend/browser/make-test execution is claimed for this pure Go regrouping; prior broader evidence remains recorded in Task21. No commit, service restart, user-root modification or history rewrite.
+  - id: 21
+    title: 後端 handler structs 與職責收斂整理
+    status: completed
+    depends_on: [20]
+    evidence:
+      - Baseline ac2ad78 is clean before artifact updates; go test ./... passed.
+      - Baseline embedded binary /tmp/opencode/rootlet-backend-before exposes22 OpenAPI paths and68 schemas. Canonical JSON SHA256 is634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4; isolated root process exited after capture.
+      - HTTP slice passed go test ./internal/httpapi ./internal/app. Intermediate /tmp/opencode/rootlet-backend-after yields the exact baseline OpenAPI hash, paths and schema counts after handler struct/file moves; capture process exited.
+      - Composition/read slice passed go test ./internal/store/serverstate ./internal/serverconfig ./internal/app ./internal/integration without changing existing tests or expectations.
+      - make test passed on final source;32 frontend tests passed, four opt-in browser cases skipped by default, npm audit zero vulnerabilities, Svelte check zero errors/warnings, static SPA and complete Go suites passed. No frontend source or existing test files changed.
+      - go test -race ./internal/httpapi ./internal/app ./internal/store/serverstate ./internal/serverconfig ./internal/lifecycle ./internal/integration, go vet ./... and git diff --check passed.
+      - Final go build -o /tmp/opencode/rootlet-backend-cleaned ./cmd/rootlet passed with the unchanged SPA embedded. Final canonical OpenAPI SHA256 remains634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4, with22 paths and68 schemas; capture process exited.
+      - ROOTLET_IMPORT_BINARY=/tmp/opencode/rootlet-backend-cleaned ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/import-browser.test.js — root and upload real-browser cases both passed with none skipped, including cancellation without adoption, complete Hook/argfile/empty-value preservation, unchanged sources and exact lost-response recovery with one bootstrap POST.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:38293 ROOTLET_MANAGED_URL=http://127.0.0.1:37027 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — both existing full browser cases passed with none skipped; covers game/method choices, defaults, runtime library/error/retry/focus, stable geometry, stale replies, edits and first-execution identity locking.
+    notes:
+      - Six dependency-only private handler types cover Instance, Onboarding, Lifecycle, Java, Provider and application settings. Registration order remains unchanged; provider settings/actions use the same handler type, and health/middleware/schema/projection/sanitization/errors stay plain functions. No request state, extra service interface, dynamic registry or controller framework added.
+      - instance.go is reduced from701 to227 lines of resource binding/handlers. DTOs, views, OpenAPI, sanitization and errors have focused files; provider projection/update normalization and provider settings are separate. Touched common HTTP code uses lifecycle/server/serverstate names instead of old Minecraft/instanceconfig aliases; unrelated tests/provider files were not bulk-renamed.
+      - app providerCodecs/composeProviders keep explicit codec/service/wizard/descriptor wiring together while preserving shared provider/cache/configuration/Java instances. Dependency literals are expanded; lifecycle and serverconfig ownership/locking are unchanged.
+      - file_read.go shares only opened-file byte reads and post-read identity/size/mtime/path verification. Store retains private-directory validation, missing handling, pre-open errors, locking and permissions; Portable retains its own open/fstat error Operation/Cause and transaction checks. Handle closure and independent adoption/revision/identity verification were not merged or removed.
+      - All three OpenAPI capture processes exited; import runners closed sessions and awaited their two Rootlet exits. Both ordinary regression servers were verified offline with no owned game process before shutdown; known listeners are closed. Existing servers/sessions untouched. No commit/push/history rewrite, real Java/Minecraft install or start, EULA acceptance, Windows execution, user-root modification or paused-mission change claimed.
   - id: 20
     title: 匯入參數帶入 Create Instance 再明確建立
     status: completed

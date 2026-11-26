@@ -8,11 +8,8 @@ import (
 
 	"github.com/tassis/rootlet/internal/httpapi"
 	"github.com/tassis/rootlet/internal/lifecycle"
-	"github.com/tassis/rootlet/internal/provider"
 	game "github.com/tassis/rootlet/internal/provider/minecraft"
-	"github.com/tassis/rootlet/internal/provider/minecraft/managed"
 	runtimejava "github.com/tassis/rootlet/internal/runtime/java"
-	"github.com/tassis/rootlet/internal/server"
 	"github.com/tassis/rootlet/internal/serverconfig"
 	rootsettings "github.com/tassis/rootlet/internal/settings"
 	"github.com/tassis/rootlet/internal/store/serverstate"
@@ -41,45 +38,32 @@ func Open(root, version string) (*Application, error) {
 }
 
 func compose(root, version string, settingsStore *rootsettings.Store, javaService applicationJavaService) (*Application, error) {
-	codec := game.NewCodec()
-	lookup := func(kind string) (server.KindCodec, bool) {
-		if kind == game.DriverID {
-			return codec, true
-		}
-		return server.GenericCodecs(kind)
-	}
-	store, err := serverstate.New(root, lookup)
+	codecs := providerCodecs()
+	store, err := serverstate.New(root, codecs)
 	if err != nil {
 		return nil, err
 	}
 	configuration := serverconfig.NewService(store)
-	cache, err := managed.NewCache(root)
+	gameProvider, providers, err := composeProviders(root, configuration, codecs)
 	if err != nil {
 		return nil, err
 	}
-	gameProvider := game.New(root, &managed.Acquirer{HTTP: managed.NewHTTP(nil), Cache: cache, Lock: configuration})
-	services := func(kind string) (provider.Services, bool) {
-		if kind == game.DriverID {
-			return gameProvider.Services(), true
-		}
-		_, ok := server.GenericCodecs(kind)
-		return provider.Services{}, ok
-	}
-	wizard := game.NewWizard(gameProvider)
-	wizards := func(kind string) (provider.Wizard, bool) {
-		if kind == game.DriverID {
-			return wizard, true
-		}
-		_, ok := server.GenericCodecs(kind)
-		return provider.GenericWizard{}, ok
-	}
 	manager, err := lifecycle.New(root, lifecycle.Dependencies{
-		JavaInventory: javaService, JavaInstaller: javaService, Store: store, Configuration: configuration, Providers: services,
+		JavaInventory: javaService,
+		JavaInstaller: javaService,
+		Store:         store,
+		Configuration: configuration,
+		Providers:     providers.Services,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize server manager: %w", err)
 	}
-	apiDependencies := httpapi.Dependencies{Lifecycle: manager, Settings: settingsStore, Java: javaService, Provider: httpapi.ProviderDependencies{Configuration: configuration, Codecs: lookup, Services: services, Wizards: wizards, Descriptors: []provider.Descriptor{game.Descriptor(), {Kind: "generic-server", Label: "Generic Process", Capabilities: []string{"lifecycle", "console", "onboarding"}}, {Kind: "generic-java", Label: "Generic Java", Capabilities: []string{"lifecycle", "console", "onboarding"}}}}}
+	apiDependencies := httpapi.Dependencies{
+		Lifecycle: manager,
+		Settings:  settingsStore,
+		Java:      javaService,
+		Provider:  providers,
+	}
 	handler, err := httpapi.NewHandler(apiDependencies, version)
 	if err != nil {
 		return nil, err

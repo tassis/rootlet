@@ -295,6 +295,27 @@ Start／Stop／Prepare／logs／runtime 保留通用用途；Java API 是 runtim
 **Files:** `internal/store/serverstate/portable.go`、`internal/httpapi/{instance,onboarding}.go`、app/store 業務 tests；`web/src/lib/{api/rootlet.ts,rootlet.ts,onboarding-draft.js}`、`components/{InstanceOnboarding,InstanceManifestDialog,InstanceConfiguration}.svelte`、layout/Instance route、frontend/browser tests、README/checklist。
 **Verification:** preview 無 authority／setup 寫入、invalid/symlink/missing/existing/damaged guard；root revision change/remove 與採用期間改動拒絕且不覆寫、upload detached snapshot；Hook／argfile／bundled installer／provider config／omitted-stop 正規化與 private state 拒絕；catalog 離線仍可檢查與建立合法匯入宣告。真實 browser 驗 root 與 upload import→已帶值 Create→修改→明確 Create，取消未建立、預設不覆蓋、檔案不改、重送／已初始化拒絕；既有 create/runtime 管理回歸。每個 changed Svelte autofixer、npm test/check/build、go test ./...、相關 race、make test、git diff --check。不 commit。
 
+### Task 21：後端無行為變更的責任收斂與 handler structs
+
+**Contract:** 基於已提交 ac2ad78 做整理，不改 routes／順序、DTO／JSON／OpenAPI schema、status/message、預設值、格式、採用／身份／revision／setup/execution 行為。使用者允許評估 handler struct；對 Instance、Onboarding、Java、Lifecycle、Provider 與 Rootlet settings 這類有共用依賴的 resource 用私有 struct methods，struct 只持有現有依賴、不持有 request state、不新增 service/interface/framework。Health、middleware、sanitizer、schema/error 等純函式不硬套 struct。
+**HTTP slice:** instance.go 留 resource registration 與 request methods；拆出 instance_types.go、instance_views.go、instance_openapi.go、instance_sanitize.go、instance_errors.go。Provider settings 與 application settings 分清，provider projection／runtime-update normalization 移到 provider_projection.go。維持型別名稱與既有 register 函式邊界；在 touched common HTTP 檔清掉將 lifecycle 稱為 minecraft、將 serverstate 稱為 instanceconfig 的舊 alias，不對無關 provider/tests 做全 repo 更名。
+**Composition slice:** app 組裝改為少量具名、明確的 provider wiring helpers 與展開的 dependency literals；保留同一 codec/provider/wizard/cache/Java service 實例、註冊順序和錯誤處理，不引入動態 registry 或一行 wrappers。不改 serverconfig embedding 或 lifecycle.Manager 的鎖設計。
+**File-read slice:** Store 與 Portable 的 opened-file 讀取／讀後 identity-size-mtime-path 檢查完全相同，可抽私有 primitive；保留兩個 caller 在 directory/missing/open/fstat 的不同錯誤 Operation/Cause，保留各自 locking context、handle close、權限、revision 及交易前後重驗。不是為減行數而合併獨立安全保證。
+**Files:** internal/httpapi 各 resource handler 與上述責任檔、internal/app/app.go 與具名 provider 組裝檔、internal/store/serverstate/{store,portable,file_read}.go、本 plan/checklist。Frontend source 不改。
+**Verification:** 已確認基線 ac2ad78 工作樹乾淨且 go test ./... 通過。改動前後比較完整 OpenAPI JSON fingerprint（同版本 binary、獨立空 root）；不改既有測試期望來掩蓋差異。每個 slice 跑相應 Go suites；最後 make test、go test -race ./internal/httpapi ./internal/app ./internal/store/serverstate ./internal/serverconfig ./internal/lifecycle ./internal/integration、go vet ./...、git diff --check，重建 embedded binary 跑現有 root/upload import 和 ordinary/Managed 四個 browser cases。驗 private projection、missing/symlink/race、CAS／identity boundary 與錯誤契約仍成立。必要新測試限安全／真實業務差異，不測純 struct mapping。不自動 commit/push、不改前一筆歷史或 paused mission。
+
+### Task 22：依 resource 收回 DTO／views，避免過度拆檔
+
+**使用者修正：** 取代 Task21 按技術類型拆開 Instance DTO/views 的安排。DTO、response mapping 和 resource 專用投影／sanitization 跟 handler 放同一檔；只有通用 helper／errors 可另外共用，OpenAPI 可獨立。保留 dependency-only handler structs、組裝與讀檔整理，不改 API／資料／錯誤或安全行為。
+**Files:** 將 instance_types.go、instance_views.go 及 resource 專用 sanitizer 收回 instance.go；instance_openapi.go 保留；通用字串／參數／診斷 path sanitizer 放 sanitization.go，共用錯誤放 errors.go。Provider projection 同樣收回 provider.go；provider_settings.go 已含自己的 DTO／mapping／methods，不再分層拆檔。刪除多餘的 types/views/projection 檔，不新增 abstraction。
+**Verification:** gofmt、go test ./...、相關 HTTP/app race、go vet ./...、git diff --check；重建 binary 比較 canonical OpenAPI 與既有634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4、22 paths／68 schemas。純 Go 檔案分組不冒稱重跑前輪 browser 或前端檢查，不改既有測試期望，不 commit。
+
+### Task 23：用 struct builder 收束 OpenAPI 建構 helpers
+
+**使用者指示：** nonNullableSchema 等零散 schema helper 收進私有 struct builder，避免一堆 package-level functions。保留單一既有 configure 入口，在 instance_openapi.go 內由 lifecycleSchemaBuilder 持有當次 document 並以 methods 統一 build/reference/discriminator/nullable/object/property 選取；不新增細分類型檔案、exported API、interface 或通用 fluent framework。
+**Safety:** 每次 configure 建立獨立 builder，不共用可變 request/global 狀態。nonNullable 仍淺複製 schema 後改 Nullable；variant/property 選取仍建立自己的 map，保留原有 child-schema reference sharing，不改來源 properties。維持 OneOf/AnyOf/required/nullable/AdditionalProperties、reference、draft 注入與 PrecomputeMessages 順序／產出。
+**Verification:** gofmt、go test ./...、go test -race ./internal/httpapi ./internal/app、go vet ./...、git diff --check；重建 binary 確認完整 canonical OpenAPI SHA256 仍為634102c8027a98c7e0705904af6df9213b4ab4eb455b8e74f7c1918d65bad1d4（22 paths、68 schemas）。不改測試期望、frontend 或 endpoint 行為，不 commit。
+
 ### Task 10：修正初始化表單互動回歸（使用者回報）
 
 **Scope:** 修正重構後 dropdown 導致欄位重建／文字遺失、無法完成建立的回歸；保留既有操作呈現與新 provider API，不另設計初始化流程。

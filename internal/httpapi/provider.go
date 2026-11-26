@@ -58,22 +58,27 @@ type providerActionInput struct {
 }
 type providerActionOutput struct{ Body provider.ActionResult }
 
+type providerHandler struct{ providers ProviderDependencies }
+
 func registerProviderActions(api huma.API, dependencies ProviderDependencies) {
-	huma.Post(api, "/api/v1/instance/actions", func(ctx context.Context, input *providerActionInput) (*providerActionOutput, error) {
-		services, err := dependencies.current()
-		if err != nil {
-			return nil, providerReadError(err, "invoke provider action")
-		}
-		if services.Actions == nil {
-			return nil, huma.Error409Conflict("The current provider has no action capability.")
-		}
-		result, err := services.Actions.Invoke(ctx, input.Body.Action, input.Body.Params)
-		if err != nil {
-			return nil, problemAPIError(classifyProviderError(services, err), "The provider action could not be completed.")
-		}
-		result.Message = sanitizedPublicText(result.Message)
-		return &providerActionOutput{Body: result}, nil
-	})
+	h := &providerHandler{providers: dependencies}
+	huma.Post(api, "/api/v1/instance/actions", h.invokeAction)
+}
+
+func (h *providerHandler) invokeAction(ctx context.Context, input *providerActionInput) (*providerActionOutput, error) {
+	services, err := h.providers.current()
+	if err != nil {
+		return nil, providerReadError(err, "invoke provider action")
+	}
+	if services.Actions == nil {
+		return nil, huma.Error409Conflict("The current provider has no action capability.")
+	}
+	result, err := services.Actions.Invoke(ctx, input.Body.Action, input.Body.Params)
+	if err != nil {
+		return nil, problemAPIError(classifyProviderError(services, err), "The provider action could not be completed.")
+	}
+	result.Message = sanitizedPublicText(result.Message)
+	return &providerActionOutput{Body: result}, nil
 }
 
 func publicConfiguration(snapshot lifecycle.ConfigurationSnapshot, lookup provider.ServicesLookup) (lifecycle.ConfigurationSnapshot, error) {

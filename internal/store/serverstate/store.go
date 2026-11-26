@@ -323,23 +323,11 @@ func (s *Store) readCurrentLocked() ([]byte, State, os.FileMode, error) {
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return nil, State{}, 0, &PathError{Operation: "read", Path: s.path, Cause: errors.New("file changed while it was opened")}
 	}
-	data, err := io.ReadAll(file)
+	data, err := readOpenedRegularFile(s.path, file, opened)
 	if err != nil {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: s.path, Cause: err}
-	}
-	openedAfter, err := file.Stat()
-	if err != nil || !sameStoreFileState(opened, openedAfter) {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: s.path, Cause: errors.New("file changed while it was read")}
-	}
-	current, err := os.Lstat(s.path)
-	if err != nil || current.Mode()&os.ModeSymlink != 0 || !sameStoreFileState(openedAfter, current) {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: s.path, Cause: errors.New("file changed while it was read")}
+		return nil, State{}, 0, err
 	}
 	return data, State{Exists: true, Revision: revision(data)}, info.Mode().Perm(), nil
-}
-
-func sameStoreFileState(left, right os.FileInfo) bool {
-	return os.SameFile(left, right) && left.Size() == right.Size() && left.ModTime() == right.ModTime()
 }
 
 func (s *Store) replaceLocked(data []byte, expected State, mode os.FileMode) error {

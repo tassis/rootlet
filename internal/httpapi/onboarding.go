@@ -72,43 +72,50 @@ type describeOutput struct {
 }
 
 func registerOnboarding(api huma.API, dependencies ProviderDependencies) {
-	huma.Get(api, "/api/v1/providers", func(context.Context, *struct{}) (*providersOutput, error) {
-		output := &providersOutput{}
-		output.Body.Providers = append([]provider.Descriptor{}, dependencies.Descriptors...)
-		return output, nil
-	})
-	huma.Post(api, "/api/v1/onboarding/describe", func(ctx context.Context, input *describeInput) (*describeOutput, error) {
-		var draft provider.OnboardingDraft
-		if err := json.Unmarshal(input.Body, &draft); err != nil {
-			return nil, huma.Error400BadRequest("The onboarding parameters are invalid.")
-		}
-		wizard, ok := dependencies.Wizards(draft.Kind)
-		if !ok || wizard == nil {
-			return nil, huma.Error400BadRequest("The selected provider is not supported.")
-		}
-		describe := wizard.Describe
-		if declaration, ok := wizard.(provider.DeclarationWizard); input.Declaration && ok {
-			describe = declaration.DescribeDeclaration
-		}
-		result, err := describe(ctx, draft)
+	h := &onboardingHandler{providers: dependencies}
+	huma.Get(api, "/api/v1/providers", h.listProviders)
+	huma.Post(api, "/api/v1/onboarding/describe", h.describe)
+}
+
+type onboardingHandler struct{ providers ProviderDependencies }
+
+func (h *onboardingHandler) listProviders(context.Context, *struct{}) (*providersOutput, error) {
+	output := &providersOutput{}
+	output.Body.Providers = append([]provider.Descriptor{}, h.providers.Descriptors...)
+	return output, nil
+}
+
+func (h *onboardingHandler) describe(ctx context.Context, input *describeInput) (*describeOutput, error) {
+	var draft provider.OnboardingDraft
+	if err := json.Unmarshal(input.Body, &draft); err != nil {
+		return nil, huma.Error400BadRequest("The onboarding parameters are invalid.")
+	}
+	wizard, ok := h.providers.Wizards(draft.Kind)
+	if !ok || wizard == nil {
+		return nil, huma.Error400BadRequest("The selected provider is not supported.")
+	}
+	describe := wizard.Describe
+	if declaration, ok := wizard.(provider.DeclarationWizard); input.Declaration && ok {
+		describe = declaration.DescribeDeclaration
+	}
+	result, err := describe(ctx, draft)
+	if err != nil {
+		return nil, problemAPIError(err, "The onboarding description could not be loaded.")
+	}
+	if input.Declaration {
+		_, diagnostics, err := normalizeDraft(draft, h.providers)
 		if err != nil {
-			return nil, problemAPIError(err, "The onboarding description could not be loaded.")
+			return nil, err
 		}
-		if input.Declaration {
-			_, diagnostics, err := normalizeDraft(draft, dependencies)
-			if err != nil {
-				return nil, err
-			}
-			result.Diagnostics = diagnostics
-			result.MissingParameters = []string{}
-			result.Catalog = nil
-			result.CanSubmit = true
-			for _, diagnostic := range diagnostics {
-				if diagnostic.IsError() {
-					result.CanSubmit = false
-				}
+		result.Diagnostics = diagnostics
+		result.MissingParameters = []string{}
+		result.Catalog = nil
+		result.CanSubmit = true
+		for _, diagnostic := range diagnostics {
+			if diagnostic.IsError() {
+				result.CanSubmit = false
 			}
 		}
-		return &describeOutput{Body: result}, nil
-	})
+	}
+	return &describeOutput{Body: result}, nil
 }

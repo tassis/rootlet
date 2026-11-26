@@ -28,39 +28,54 @@ type commandInput struct {
 }
 
 func registerLifecycleRoutes(api huma.API, manager *lifecycle.Manager) {
-	huma.Get(api, "/api/v1/instance/runtime", func(ctx context.Context, input *struct{}) (*runtimeOutput, error) {
-		manager.Refresh(ctx)
-		return &runtimeOutput{Body: manager.Runtime()}, nil
-	})
-	huma.Get(api, "/api/v1/instance/logs", func(ctx context.Context, input *logsInput) (*logsOutput, error) {
-		return &logsOutput{Body: manager.Logs(input.After)}, nil
-	})
-	huma.Post(api, "/api/v1/instance/start", func(ctx context.Context, input *struct{}) (*actionOutput, error) {
-		manager.Refresh(ctx)
-		if err := manager.StartContext(ctx); err != nil {
-			return nil, startAPIError(err, manager.Instance().Deployment.PreparationError)
-		}
-		return message("server start requested"), nil
-	})
-	huma.Post(api, "/api/v1/instance/prepare", func(ctx context.Context, input *struct{}) (*actionOutput, error) {
-		manager.Refresh(ctx)
-		if err := manager.PrepareContext(ctx); err != nil {
-			return nil, prepareAPIError(err, manager.Instance().Deployment.PreparationError)
-		}
-		return message("instance prepared"), nil
-	})
-	huma.Post(api, "/api/v1/instance/stop", func(ctx context.Context, input *struct{}) (*actionOutput, error) {
-		if err := manager.Stop(ctx); err != nil {
-			return nil, stopAPIError(err)
-		}
-		return message("server stop requested"), nil
-	})
-	huma.Post(api, "/api/v1/instance/command", func(ctx context.Context, input *commandInput) (*actionOutput, error) {
-		if err := manager.SendCommand(ctx, input.Body.Command); err != nil {
-			return nil, commandAPIError(err)
-		}
-		return message("command sent"), nil
-	})
+	h := &lifecycleHandler{manager: manager}
+	huma.Get(api, "/api/v1/instance/runtime", h.runtime)
+	huma.Get(api, "/api/v1/instance/logs", h.logs)
+	huma.Post(api, "/api/v1/instance/start", h.start)
+	huma.Post(api, "/api/v1/instance/prepare", h.prepare)
+	huma.Post(api, "/api/v1/instance/stop", h.stop)
+	huma.Post(api, "/api/v1/instance/command", h.command)
+}
+
+type lifecycleHandler struct{ manager *lifecycle.Manager }
+
+func (h *lifecycleHandler) runtime(ctx context.Context, input *struct{}) (*runtimeOutput, error) {
+	h.manager.Refresh(ctx)
+	return &runtimeOutput{Body: h.manager.Runtime()}, nil
+}
+
+func (h *lifecycleHandler) logs(ctx context.Context, input *logsInput) (*logsOutput, error) {
+	return &logsOutput{Body: h.manager.Logs(input.After)}, nil
+}
+
+func (h *lifecycleHandler) start(ctx context.Context, input *struct{}) (*actionOutput, error) {
+	h.manager.Refresh(ctx)
+	if err := h.manager.StartContext(ctx); err != nil {
+		return nil, startAPIError(err, h.manager.Instance().Deployment.PreparationError)
+	}
+	return message("server start requested"), nil
+}
+
+func (h *lifecycleHandler) prepare(ctx context.Context, input *struct{}) (*actionOutput, error) {
+	h.manager.Refresh(ctx)
+	if err := h.manager.PrepareContext(ctx); err != nil {
+		return nil, prepareAPIError(err, h.manager.Instance().Deployment.PreparationError)
+	}
+	return message("instance prepared"), nil
+}
+
+func (h *lifecycleHandler) stop(ctx context.Context, input *struct{}) (*actionOutput, error) {
+	if err := h.manager.Stop(ctx); err != nil {
+		return nil, stopAPIError(err)
+	}
+	return message("server stop requested"), nil
+}
+
+func (h *lifecycleHandler) command(ctx context.Context, input *commandInput) (*actionOutput, error) {
+	if err := h.manager.SendCommand(ctx, input.Body.Command); err != nil {
+		return nil, commandAPIError(err)
+	}
+	return message("command sent"), nil
 }
 
 func startAPIError(err error, preparationError string) error {

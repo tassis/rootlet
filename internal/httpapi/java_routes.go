@@ -76,27 +76,36 @@ func publicJavaRuntime(runtime runtimejava.Descriptor) javaRuntimeDescriptor {
 }
 
 func registerJavaRoutes(api huma.API, javaService JavaRuntimeService) {
-	huma.Get(api, "/api/v1/java/inventory", func(ctx context.Context, input *struct{}) (*javaInventoryOutput, error) {
-		inventory, err := javaService.Inventory(ctx)
-		if err != nil {
-			return nil, huma.Error500InternalServerError("read Java runtime inventory")
-		}
-		return &javaInventoryOutput{Body: publicJavaInventory(inventory)}, nil
-	})
-	huma.Get(api, "/api/v1/java/catalog", func(ctx context.Context, input *struct{}) (*javaCatalogOutput, error) {
-		catalog, err := javaService.Available(ctx)
-		if err != nil {
-			return nil, javaAPIError(err, "load Java runtime catalog")
-		}
-		return &javaCatalogOutput{Body: catalog}, nil
-	})
-	huma.Post(api, "/api/v1/java/install", func(ctx context.Context, input *javaInstallInput) (*javaInstallOutput, error) {
-		runtime, err := javaService.Install(ctx, input.Body.Major)
-		if err != nil {
-			return nil, javaAPIError(err, "install Java runtime")
-		}
-		return &javaInstallOutput{Body: publicJavaRuntime(runtime)}, nil
-	})
+	h := &javaHandler{service: javaService}
+	huma.Get(api, "/api/v1/java/inventory", h.inventory)
+	huma.Get(api, "/api/v1/java/catalog", h.catalog)
+	huma.Post(api, "/api/v1/java/install", h.install)
+}
+
+type javaHandler struct{ service JavaRuntimeService }
+
+func (h *javaHandler) inventory(ctx context.Context, input *struct{}) (*javaInventoryOutput, error) {
+	inventory, err := h.service.Inventory(ctx)
+	if err != nil {
+		return nil, huma.Error500InternalServerError("read Java runtime inventory")
+	}
+	return &javaInventoryOutput{Body: publicJavaInventory(inventory)}, nil
+}
+
+func (h *javaHandler) catalog(ctx context.Context, input *struct{}) (*javaCatalogOutput, error) {
+	catalog, err := h.service.Available(ctx)
+	if err != nil {
+		return nil, javaAPIError(err, "load Java runtime catalog")
+	}
+	return &javaCatalogOutput{Body: catalog}, nil
+}
+
+func (h *javaHandler) install(ctx context.Context, input *javaInstallInput) (*javaInstallOutput, error) {
+	runtime, err := h.service.Install(ctx, input.Body.Major)
+	if err != nil {
+		return nil, javaAPIError(err, "install Java runtime")
+	}
+	return &javaInstallOutput{Body: publicJavaRuntime(runtime)}, nil
 }
 
 func javaAPIError(err error, action string) error {

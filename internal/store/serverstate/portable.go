@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -591,45 +590,4 @@ func (s *Portable) replaceManifestLocked(data []byte, expected State, mode os.Fi
 		return &PathError{Operation: "sync instance root for", Path: s.manifestPath, Cause: err}
 	}
 	return nil
-}
-
-func readRegularFile(path string, missingAllowed bool) ([]byte, State, os.FileMode, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) && missingAllowed {
-		return nil, State{}, 0o600, nil
-	}
-	if err != nil {
-		return nil, State{}, 0, &PathError{Operation: "inspect", Path: path, Cause: err}
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, State{}, 0, &PathError{Operation: "inspect", Path: path, Cause: errors.New("symbolic links are not allowed")}
-	}
-	if !info.Mode().IsRegular() {
-		return nil, State{}, 0, &PathError{Operation: "inspect", Path: path, Cause: errors.New("not a regular file")}
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, State{}, 0, &PathError{Operation: "open", Path: path, Cause: err}
-	}
-	defer file.Close()
-	openedInfo, err := file.Stat()
-	if err != nil {
-		return nil, State{}, 0, &PathError{Operation: "inspect opened file", Path: path, Cause: err}
-	}
-	if !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
-		return nil, State{}, 0, &PathError{Operation: "open", Path: path, Cause: errors.New("file changed while it was being opened")}
-	}
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: path, Cause: err}
-	}
-	after, err := file.Stat()
-	if err != nil || !sameStoreFileState(openedInfo, after) {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: path, Cause: errors.New("file changed while it was read")}
-	}
-	current, err := os.Lstat(path)
-	if err != nil || current.Mode()&os.ModeSymlink != 0 || !sameStoreFileState(after, current) {
-		return nil, State{}, 0, &PathError{Operation: "read", Path: path, Cause: errors.New("file changed while it was read")}
-	}
-	return data, State{Exists: true, Revision: revision(data)}, info.Mode().Perm(), nil
 }
