@@ -1,13 +1,19 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { AlertTriangle, Download, FileUp, RefreshCw, Save, X } from '@lucide/svelte';
   import {
     bootstrapInstance,
     downloadInstanceExport,
     getInstanceExport,
+    getInstanceConfiguration,
+    getInstance,
     overwriteInstanceExport,
-    type InstanceExportPreview
+    type InstanceExportPreview,
+    type BootstrapConfirmation,
+    type InstanceBootstrapRequest
   } from '#lib/api/rootlet.ts';
   import type { ServerStatus } from '#lib/rootlet.ts';
+  import { createDraftSession } from '#lib/onboarding-draft.js';
 
   let {
     mode,
@@ -20,17 +26,23 @@
     serverStatus: ServerStatus;
     detectedManifest?: boolean;
     onClose: () => void;
-    onSaved: () => Promise<void> | void;
+    onSaved: (confirmation?: BootstrapConfirmation) => Promise<void> | void;
   } = $props();
 
   let loading = $state(false);
-  let saving = $state(false);
+  let exportSaving = $state(false);
+  const session = createDraftSession({ kind: '' }, (next) => { flow = next; });
+  let flow = $state.raw(session.state);
+  const saving = $derived(exportSaving || flow.status === 'submitting' || flow.status === 'uncertain');
+  let uploadGeneration = 0;
+  let mounted = true;
   let error = $state('');
   let content = $state('');
   let exportPreview = $state.raw<InstanceExportPreview>();
   let confirmOverwrite = $state(false);
-  const exampleDeclaration = 'schema_version=1\nkind="minecraft-java"\n[setup]\nmode="managed"\n[minecraft]\nversion="1.21.1"\nplatform="vanilla"\n[process.java]\njvm_args=[]\nargs=["nogui"]';
+  const exampleDeclaration = 'schema_version=1\nkind="minecraft-java"\n[setup]\nmode="managed"\n[minecraft-java]\nversion="1.21.1"\nplatform="vanilla"\n[process.java]\njvm_args=[]\nargs=["nogui"]';
   const title = $derived(mode === 'export' ? 'Export instance.toml' : 'Initialize from instance.toml');
+  onDestroy(() => { mounted = false; uploadGeneration++; session.dispose(); });
 
   function attachDialog(node: HTMLDialogElement) {
     node.showModal();
@@ -42,10 +54,12 @@
     loading = true;
     error = '';
     try {
-      exportPreview = await getInstanceExport();
+      const preview = await getInstanceExport();
+      if (!mounted) return;
+      exportPreview = preview;
       confirmOverwrite = false;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to load export';
+      if (mounted) error = cause instanceof Error ? cause.message : 'Unable to load export';
     } finally {
       loading = false;
     }
@@ -53,42 +67,49 @@
 
   async function selectUpload(event: Event) {
     const file = (event.currentTarget as HTMLInputElement).files?.[0];
-    if (file) content = await file.text();
+    const generation = ++uploadGeneration;
+    if (!file || saving) return;
+    try {
+      const text = await file.text();
+      if (mounted && generation === uploadGeneration && !saving) content = text;
+    } catch (cause) {
+      if (mounted && generation === uploadGeneration && !saving) error = cause instanceof Error ? cause.message : 'Unable to read uploaded declaration.';
+    }
+  }
+
+  async function readAuthority(): Promise<BootstrapConfirmation | null> {
+    const configuration = await getInstanceConfiguration();
+    if (configuration.state === 'absent' && !configuration.exists) return null;
+    if (configuration.state !== 'valid' || !configuration.exists) throw new Error('Local authority needs attention.');
+    const refreshed = await getInstance().catch(() => undefined);
+    return { configuration, readiness: refreshed?.readiness ?? null };
+  }
+
+  async function completed(confirmation: BootstrapConfirmation | undefined) {
+    if (!confirmation) return;
+    try { await onSaved(confirmation); onClose(); }
+    catch { error = 'Initialization was saved. Refresh instance state; do not initialize again.'; }
+  }
+
+  async function adopt(request: InstanceBootstrapRequest) {
+    uploadGeneration++;
+    error = '';
+    await completed(await session.submit(() => bootstrapInstance(request), readAuthority));
   }
 
   async function initialize() {
     if (!content.trim() || saving || serverStatus !== 'offline') return;
-    saving = true;
-    error = '';
-    try {
-      await bootstrapInstance({ source: 'upload', content });
-      await onSaved();
-      onClose();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to initialize the instance';
-    } finally {
-      saving = false;
-    }
+    await adopt({ source: 'upload', content });
   }
 
   async function initializeFromRoot() {
     if (!detectedManifest || saving || serverStatus !== 'offline') return;
-    saving = true;
-    error = '';
-    try {
-      await bootstrapInstance({ source: 'root' });
-      await onSaved();
-      onClose();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to import the detected instance.toml';
-    } finally {
-      saving = false;
-    }
+    await adopt({ source: 'root' });
   }
 
   async function overwriteExport() {
     if (!exportPreview || !confirmOverwrite || saving || serverStatus !== 'offline') return;
-    saving = true;
+    exportSaving = true;
     error = '';
     try {
       exportPreview = await overwriteInstanceExport({
@@ -102,12 +123,12 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to overwrite instance.toml';
     } finally {
-      saving = false;
+      exportSaving = false;
     }
   }
 </script>
 
-<dialog {@attach attachDialog} aria-labelledby="manifest-dialog-title" oncancel={onClose} onclick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
+<dialog {@attach attachDialog} aria-labelledby="manifest-dialog-title" oncancel={(event) => { event.preventDefault(); if (!saving) onClose(); }} onclick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
   <div class="shell">
     <header>
       <div><span>PORTABLE INSTANCE DECLARATION</span><h2 id="manifest-dialog-title">{title}</h2><p>{mode === 'export' ? 'Export is generated from local authority.' : 'The declaration is adopted once. Later edits use local configuration.'}</p></div>
@@ -115,6 +136,8 @@
     </header>
     <div class="body">
       {#if error}<div class="message error" role="alert"><AlertTriangle size={16} /><span>{error}</span></div>{/if}
+      {#if flow.error}<div class="message error" role="alert">{flow.error}</div>{/if}
+      {#if flow.status === 'uncertain'}<button type="button" disabled={flow.checkingAuthority} onclick={async () => completed(await session.checkAuthority(readAuthority))}>Check instance state</button>{/if}
       {#if loading}
         <div class="loading" aria-live="polite"><RefreshCw size={18} /> Loading export</div>
       {:else if mode === 'export' && exportPreview}
@@ -123,8 +146,8 @@
         <label class="confirm"><input type="checkbox" bind:checked={confirmOverwrite} /><span>I understand canonical export replaces comments, ordering, and formatting.</span></label>
       {:else if mode === 'import'}
         {#if detectedManifest}<div class="detected"><div><strong>Detected instance.toml</strong><span>Import the declaration already present in the Instance root.</span></div><button type="button" disabled={saving || serverStatus !== 'offline'} onclick={initializeFromRoot}>Import detected file</button></div>{/if}
-        <label class="upload"><FileUp size={15} /> Choose instance.toml<input type="file" accept=".toml,text/plain" onchange={selectUpload} /></label>
-        <label class="declaration">Declaration<textarea rows="16" bind:value={content} placeholder={exampleDeclaration}></textarea></label>
+        <label class="upload"><FileUp size={15} /> Choose instance.toml<input type="file" disabled={saving} accept=".toml,text/plain" onchange={selectUpload} /></label>
+        <label class="declaration">Declaration<textarea rows="16" disabled={saving} bind:value={content} oninput={() => uploadGeneration++} placeholder={exampleDeclaration}></textarea></label>
       {/if}
     </div>
     <footer>

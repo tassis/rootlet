@@ -6,6 +6,7 @@
 **Verification Strategy:** Use golden schema/local-state fixtures, temporary-root lifecycle tests, adversarial file-replacement tests, fake HTTP/installers, race tests, frontend checks/build, and an operator-driven `agent-browser` matrix. Unit tests never require live services; a concrete opt-in provider smoke records either immutable evidence or network unavailability. Live Windows execution verification was explicitly deferred by the operator on 2026-11-25 and is not a completion gate.
 **Parent Mission:** Rootlet Product Foundation
 **Parent Phase:** Phase 2 — Instance Declaration Cutover
+**Execution Status:** Deferred by operator decision on 2026-11-25 after Task 12. Tasks 13-14 resume only after the planned frontend/backend refactor and real-world testing; closure and final-review evidence are not claimed.
 
 ---
 

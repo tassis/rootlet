@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,17 +13,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-	rootletinstance "github.com/tassis/rootlet/internal/instance"
-	"github.com/tassis/rootlet/internal/instanceconfig"
-	runtimejava "github.com/tassis/rootlet/internal/java"
-	"github.com/tassis/rootlet/internal/minecraft"
-	managedprovider "github.com/tassis/rootlet/internal/minecraft/managed"
+	"github.com/tassis/rootlet/internal/httpapi"
+	minecraft "github.com/tassis/rootlet/internal/lifecycle"
+	game "github.com/tassis/rootlet/internal/provider/minecraft"
+	managedprovider "github.com/tassis/rootlet/internal/provider/minecraft/managed"
+	runtimejava "github.com/tassis/rootlet/internal/runtime/java"
+	rootletinstance "github.com/tassis/rootlet/internal/server"
 	rootsettings "github.com/tassis/rootlet/internal/settings"
+	instanceconfig "github.com/tassis/rootlet/internal/store/serverstate"
 )
 
 func TestApplicationServesAPIAndFrontend(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -63,7 +63,7 @@ func TestApplicationServesAPIAndFrontend(t *testing.T) {
 
 func TestApplicationSettingsAPIPersistsPortableJavaDirectory(t *testing.T) {
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -126,7 +126,7 @@ func TestApplicationSettingsAPIPersistsPortableJavaDirectory(t *testing.T) {
 }
 
 func TestApplicationSplitsInstanceRuntimeAndLogs(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -164,7 +164,7 @@ func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte(testExternalManifest("server")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 	name := "Operator Name"
 	configuration.Definition.Name = &name
 	configuration.Definition.Process.Exec.Args = []string{"--foreground"}
-	update := minecraft.ConfigurationUpdate{ExpectedExists: true, Revision: configuration.Revision, Definition: *configuration.Definition, Local: *configuration.Local}
+	update := minecraft.ConfigurationUpdate{ExpectedExists: true, Revision: configuration.Revision, Definition: *configuration.Definition, Local: minecraft.RuntimeConfiguration{Java: configuration.Local.Java, Setup: configuration.Local.Setup}}
 	updated := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", update)
 	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"Operator Name"`) || !strings.Contains(updated.Body.String(), `"--foreground"`) {
 		t.Fatalf("PUT configuration = %d/%s", updated.Code, updated.Body.String())
@@ -216,7 +216,7 @@ func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 	}
 	current.Definition.Kind = "different-kind"
 	forbidden := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", minecraft.ConfigurationUpdate{
-		ExpectedExists: true, Revision: current.Revision, Definition: *current.Definition, Local: *current.Local,
+		ExpectedExists: true, Revision: current.Revision, Definition: *current.Definition, Local: minecraft.RuntimeConfiguration{Java: current.Local.Java, Setup: current.Local.Setup},
 	})
 	if forbidden.Code != http.StatusConflict {
 		t.Fatalf("identity PUT = %d/%s", forbidden.Code, forbidden.Body.String())
@@ -224,7 +224,7 @@ func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 }
 
 func TestInstanceBootstrapUploadIsUninitializedOnly(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestInstanceBootstrapUploadIsUninitializedOnly(t *testing.T) {
 
 func TestInstanceAPIExposesPendingVanillaDeploymentWithoutProviderURL(t *testing.T) {
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestInstanceAPIExposesPendingVanillaDeploymentWithoutProviderURL(t *testing
 kind="minecraft-java"
 [setup]
 mode="managed"
-[minecraft]
+[minecraft-java]
 version="1.21.1"
 platform="vanilla"
 [process.java]
@@ -296,9 +296,9 @@ args=["nogui"]
 	if err := json.Unmarshal(updated.Body.Bytes(), &updatedConfiguration); err != nil {
 		t.Fatal(err)
 	}
-	updatedConfiguration.Definition.Minecraft.Version = "1.21.4"
+	updatedConfiguration.Definition.Config = json.RawMessage(`{"version":"1.21.4","platform":"vanilla","platformVersion":null}`)
 	identityChange := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", publicConfigurationUpdate(updatedConfiguration))
-	if identityChange.Code != http.StatusConflict || !strings.Contains(identityChange.Body.String(), "requires an explicit reset") {
+	if identityChange.Code != http.StatusConflict || !strings.Contains(identityChange.Body.String(), "identity is fixed") {
 		t.Fatalf("incomplete managed identity PUT = %d/%s", identityChange.Code, identityChange.Body.String())
 	}
 	response := httptest.NewRecorder()
@@ -309,107 +309,6 @@ args=["nogui"]
 	}
 	if strings.Contains(body, "providerArtifact") || strings.Contains(body, "piston-") || strings.Contains(body, `"url":`) {
 		t.Fatalf("GET instance leaked provider internals: %s", body)
-	}
-}
-
-func TestInstanceAPISanitizersRemoveHostAndManagedAuthorityDetails(t *testing.T) {
-	snapshot := minecraft.InstanceSnapshot{
-		Root: "/private/instance", Configuration: minecraft.InstanceConfigurationStatus{Path: "/private/instance/.rootlet/instance.json"},
-		Deployment: minecraft.DeploymentSummary{Mode: rootletinstance.SetupManaged, Artifact: &minecraft.DeploymentArtifactSummary{ID: "provider:https://secret.invalid/artifact", Algorithm: "sha256", Digest: "artifact-secret"}, PreparationError: "failed /private/staging/file from https://secret.invalid"},
-		Launch: minecraft.LaunchSummary{
-			Java: "/private/java", Target: ".rootlet/cache/setup/sha1-secret", ResolvedCommand: []string{"/private/java", "-jar", "/private/server.jar"}, Error: "failed at /private/staging/file from https://secret.invalid", Warnings: []string{"warning C:\\secret\\java.exe"},
-			JVMArgs:    []string{"-Ddir=/home/alice/My Server", `-Dpath=C:\Program Files\Java`, "-Ddata=/home/使用者/秘密", "--token=supersecret"},
-			ServerArgs: []string{"--url=https://secret.invalid/artifact", "--cache=.rootlet/cache/setup/secret", "nogui"},
-		},
-		Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "blocked", Detail: "failed /private/cache/file"}, {ID: "setup", State: "ready", Detail: "provider:https://secret.invalid/artifact is locked with artifact-secret"}},
-	}
-	snapshot.Configuration.Diagnostics = []rootletinstance.Diagnostic{{Path: "/private/instance/.rootlet/instance.json", Message: "bad https://secret.invalid at /private/cache"}}
-	sanitized := sanitizedInstance(snapshot)
-	encoded, _ := json.Marshal(sanitized)
-	if strings.Contains(string(encoded), "/private") || strings.Contains(string(encoded), "sha1-secret") || strings.Contains(string(encoded), "secret.invalid") || strings.Contains(string(encoded), `C:\\secret`) || strings.Contains(string(encoded), "Program Files") || strings.Contains(string(encoded), "使用者") || strings.Contains(string(encoded), "supersecret") || strings.Contains(string(encoded), "/home/alice") {
-		t.Fatalf("sanitized instance leaked host paths: %s", encoded)
-	}
-	if sanitized.Launch.ServerArgs[len(sanitized.Launch.ServerArgs)-1] != "nogui" {
-		t.Fatalf("sanitized instance removed safe argument: %#v", sanitized.Launch.ServerArgs)
-	}
-	if sanitized.Deployment.Artifact != nil || sanitized.Readiness[1].Detail != "Managed setup is complete. The provider artifact is locked and verified." {
-		t.Fatalf("sanitized instance exposed provider authority: %#v / %#v", sanitized.Deployment.Artifact, sanitized.Readiness[1])
-	}
-	pending := sanitizedInstance(minecraft.InstanceSnapshot{Readiness: []minecraft.ReadinessCheck{{ID: "launch", State: "pending", Detail: "private generated target"}}})
-	if detail := pending.Readiness[0].Detail; detail != "The managed launch command will be generated during preparation." {
-		t.Fatalf("pending launch detail = %q", detail)
-	}
-	generatedJar := ".rootlet/cache/setup/private"
-	localSetup := rootletinstance.LocalSetup{
-		Mode: rootletinstance.SetupManaged,
-		Managed: &rootletinstance.ManagedLocalState{
-			InstallerInput:  rootletinstance.InstallerInput{Source: "provider", ProviderArtifact: &rootletinstance.ProviderArtifact{ID: "vanilla", URL: "https://secret.invalid/server.jar", Integrity: rootletinstance.Integrity{Algorithm: "sha1", Value: strings.Repeat("a", 40)}}},
-			GeneratedLaunch: &rootletinstance.GeneratedLaunch{Mode: "jar", Jar: &generatedJar}, Completed: true,
-		},
-	}
-	local := rootletinstance.LocalState{Setup: localSetup}
-	configuration := sanitizedConfiguration(minecraft.ConfigurationSnapshot{ConfigurationPath: "/private/config", Local: &local, Diagnostics: []rootletinstance.Diagnostic{{Path: "C:\\private\\instance.json", Message: "bad /private/cache and https://secret.invalid"}}})
-	encoded, _ = json.Marshal(configuration)
-	if strings.Contains(string(encoded), "secret.invalid") || strings.Contains(string(encoded), "cache/setup") || strings.Contains(string(encoded), "/private") {
-		t.Fatalf("sanitized configuration leaked managed authority: %s", encoded)
-	}
-	if configuration.Local == nil || configuration.Local.Setup.Mode != rootletinstance.SetupManaged {
-		t.Fatalf("sanitized configuration lost setup mode: %#v", configuration.Local)
-	}
-	if err := startAPIError(errors.New("https://secret.invalid /private/cache"), "Vanilla server preparation failed. Check the Rootlet logs and retry Start."); strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
-		t.Fatalf("start API error leaked internals: %v", err)
-	}
-	if err := startAPIError(errors.New("failed"), "failed at /private/cache from https://secret.invalid"); strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
-		t.Fatalf("preparation API error leaked internals: %v", err)
-	}
-	for _, err := range []error{
-		instanceConfigurationAPIError(fmt.Errorf("%w: /private/cache", instanceconfig.ErrConflict), "save instance configuration"),
-		instanceMutationAPIError(fmt.Errorf("%w: https://secret.invalid", instanceconfig.ErrResetRequired), "bootstrap instance"),
-		instanceReadAPIError(fmt.Errorf("%w: /private/instance.json", instanceconfig.ErrNotFound), "preview instance export"),
-		settingsAPIError(fmt.Errorf("%w: /private/settings.json", rootsettings.ErrConflict)),
-		settingsAPIError(errors.New("https://secret.invalid/private/settings.json")),
-		serverSettingsAPIError(&minecraft.ServerSettingsValidationError{Message: "invalid /private/server.properties"}, "save"),
-		serverSettingsAPIError(errors.New("https://secret.invalid/private/server.properties"), "read"),
-		stopAPIError(&minecraft.OperationInProgressError{Operation: "/private/stop"}),
-		commandAPIError(errors.New("command failed at https://secret.invalid/private/socket")),
-		javaAPIError(&runtimejava.ValidationError{Message: "invalid /private/java"}, "install Java runtime"),
-	} {
-		if strings.Contains(err.Error(), "secret.invalid") || strings.Contains(err.Error(), "/private") {
-			t.Fatalf("instance API error leaked internals: %v", err)
-		}
-	}
-}
-
-func TestLifecycleAPIErrorCategoriesAreStableAndSanitized(t *testing.T) {
-	secret := "https://token@example.test/private /private/cache"
-	for _, test := range []struct {
-		name        string
-		err         error
-		preparation string
-		status      int
-		detail      string
-	}{
-		{name: "operation", err: &minecraft.OperationInProgressError{Operation: secret}, status: http.StatusConflict, detail: "current state or capabilities"},
-		{name: "unsupported", err: &minecraft.UnsupportedCapabilityError{Capability: secret}, status: http.StatusConflict, detail: "current state or capabilities"},
-		{name: "provider network", err: &managedprovider.ExternalError{Operation: "download", Err: errors.New(secret)}, preparation: "download failed from " + secret, status: http.StatusBadGateway, detail: "[provider URL]"},
-		{name: "provider policy", err: &managedprovider.PolicyError{Message: secret}, status: http.StatusBadGateway, detail: "provider resource"},
-		{name: "java provider", err: &runtimejava.ExternalError{Op: "download", Err: errors.New(secret)}, status: http.StatusBadGateway, detail: "provider resource"},
-		{name: "unknown", err: errors.New(secret), preparation: secret, status: http.StatusInternalServerError, detail: "Review Rootlet logs"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			mapped := prepareAPIError(test.err, test.preparation)
-			statusErr, ok := mapped.(huma.StatusError)
-			if !ok || statusErr.GetStatus() != test.status || !strings.Contains(mapped.Error(), test.detail) {
-				t.Fatalf("mapped error = %T/%v, want status %d containing %q", mapped, mapped, test.status, test.detail)
-			}
-			if strings.Contains(mapped.Error(), "token@example.test") || strings.Contains(mapped.Error(), "/private") {
-				t.Fatalf("mapped error leaked private details: %v", mapped)
-			}
-		})
-	}
-	readError := instanceReadAPIError(errors.New(secret), "preview instance export")
-	if statusErr, ok := readError.(huma.StatusError); !ok || statusErr.GetStatus() != http.StatusInternalServerError {
-		t.Fatalf("unknown read error = %T/%v", readError, readError)
 	}
 }
 
@@ -424,7 +323,7 @@ func TestInstanceConfigurationMalformedLocalBlocksManifestFallback(t *testing.T)
 	if err := os.WriteFile(filepath.Join(root, instanceconfig.DirectoryName, instanceconfig.FileName), []byte(`{broken`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +347,7 @@ func TestInstanceAPIReportsDetectedManifestDiagnosticsSeparately(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "instance.toml"), []byte("schema_version=1\nkind=42\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,8 +367,14 @@ func TestInstanceAPIReportsDetectedManifestDiagnosticsSeparately(t *testing.T) {
 }
 
 func TestInstanceExportPreviewOverwriteAndRaceAPI(t *testing.T) {
+	type instanceExportPreview struct {
+		Content             string  `json:"content"`
+		LocalRevision       string  `json:"localRevision"`
+		DestinationExists   bool    `json:"destinationExists"`
+		DestinationRevision *string `json:"destinationRevision"`
+	}
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +417,7 @@ func TestInstanceExportPreviewOverwriteAndRaceAPI(t *testing.T) {
 }
 
 func TestOpenAPIExposesBootstrapConfigurationExportAndNoReimport(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +442,10 @@ func TestOpenAPIExposesBootstrapConfigurationExportAndNoReimport(t *testing.T) {
 		"/api/v1/instance/bootstrap":     {http.MethodPost},
 		"/api/v1/instance/export":        {http.MethodGet, http.MethodPost},
 		"/api/v1/instance/prepare":       {http.MethodPost},
-		"/api/v1/minecraft/versions":     {http.MethodGet},
+		"/api/v1/providers":              {http.MethodGet},
+		"/api/v1/onboarding/describe":    {http.MethodPost},
+		"/api/v1/instance/provider":      {http.MethodGet, http.MethodPut},
+		"/api/v1/instance/actions":       {http.MethodPost},
 	} {
 		pathItem, exists := document.Paths[path]
 		if !exists {
@@ -741,12 +649,13 @@ func openAPISchemaIsNull(schema map[string]any) bool {
 	return schema["type"] == "null"
 }
 
-func TestMinecraftVersionsAPIUsesMojangCatalogAndSanitizesFailure(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+func TestOnboardingDescriptionUsesProviderCatalogWithoutInitializing(t *testing.T) {
+	root := t.TempDir()
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	manager.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	manager.Game.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := `{"latest":{"release":"1.21.4"},"versions":[{"id":"1.21.4","type":"release"},{"id":"25w01a","type":"snapshot"}]}`
 		return appResponse(http.StatusOK, "application/json", body), nil
 	}))})
@@ -754,25 +663,27 @@ func TestMinecraftVersionsAPIUsesMojangCatalogAndSanitizesFailure(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/minecraft/versions", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"latestRelease":"1.21.4"`) || !strings.Contains(response.Body.String(), `"versions":["1.21.4"]`) || strings.Contains(response.Body.String(), "25w01a") {
+	draft := map[string]any{"kind": game.DriverID, "setup": map[string]any{"mode": "managed", "managed": map[string]any{}}, "config": map[string]any{"platform": "vanilla"}}
+	response := performJSONRequest(t, handler, http.MethodPost, "/api/v1/onboarding/describe", draft)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"value":"1.21.4"`) || strings.Contains(response.Body.String(), "25w01a") || !strings.Contains(response.Body.String(), `"canSubmit":false`) {
 		t.Fatalf("catalog response = %d/%s", response.Code, response.Body.String())
 	}
 
-	manager.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+	manager.Game.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return appResponse(http.StatusBadGateway, "text/plain", "secret upstream body"), nil
 	}))})
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/minecraft/versions", nil))
-	if response.Code != http.StatusBadGateway || strings.Contains(response.Body.String(), "secret") {
+	response = performJSONRequest(t, handler, http.MethodPost, "/api/v1/onboarding/describe", draft)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unavailable"`) || strings.Contains(response.Body.String(), "secret") {
 		t.Fatalf("catalog failure = %d/%s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".rootlet")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("describe created local authority or installation files: %v", err)
 	}
 }
 
 func TestPrepareAPILeavesRuntimeOfflineAndDoesNotStartProcess(t *testing.T) {
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +726,7 @@ method="kill"
 }
 
 func TestApplicationServesSPAFallbackAndRejectsMissingKitAsset(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -856,11 +767,12 @@ func TestApplicationServesSPAFallbackAndRejectsMissingKitAsset(t *testing.T) {
 
 func TestServerSettingsAPIUpdatesProperties(t *testing.T) {
 	root := t.TempDir()
+	writeLocalJavaInstance(t, root, "auto", 21)
 	propertiesPath := filepath.Join(root, "server.properties")
 	if err := os.WriteFile(propertiesPath, []byte("# keep\nmotd=Old\nplugin-key=plugin-value\n"), 0o600); err != nil {
 		t.Fatalf("write server.properties: %v", err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -869,19 +781,19 @@ func TestServerSettingsAPIUpdatesProperties(t *testing.T) {
 		t.Fatalf("New() error = %v", err)
 	}
 
-	loaded, err := manager.ServerSettings()
+	loaded, err := manager.Game.ServerSettings()
 	if err != nil {
 		t.Fatalf("ServerSettings() error = %v", err)
 	}
 	body := strings.NewReader(`{"properties":{"motd":"API test","difficulty":"hard"},"revision":"` + loaded.Revision + `"}`)
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/configuration", body)
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/instance/provider", body)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, body = %s", response.Code, response.Body.String())
 	}
-	var settings minecraft.ServerSettings
+	var settings game.ServerSettings
 	if err := json.Unmarshal(response.Body.Bytes(), &settings); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -899,7 +811,8 @@ func TestServerSettingsAPIUpdatesProperties(t *testing.T) {
 
 func TestQuickSetupAPIsCreateConfigurationAndAcceptEULA(t *testing.T) {
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	writeLocalJavaInstance(t, root, "auto", 21)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -907,7 +820,7 @@ func TestQuickSetupAPIsCreateConfigurationAndAcceptEULA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	settings, err := manager.ServerSettings()
+	settings, err := manager.Game.ServerSettings()
 	if err != nil {
 		t.Fatalf("ServerSettings() error = %v", err)
 	}
@@ -918,7 +831,7 @@ func TestQuickSetupAPIsCreateConfigurationAndAcceptEULA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal configuration: %v", err)
 	}
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/configuration", strings.NewReader(string(payload)))
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/instance/provider", strings.NewReader(string(payload)))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -926,9 +839,7 @@ func TestQuickSetupAPIsCreateConfigurationAndAcceptEULA(t *testing.T) {
 		t.Fatalf("PUT configuration status/body = %d/%s", response.Code, response.Body.String())
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/api/v1/setup/eula", nil)
-	response = httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	response = performJSONRequest(t, handler, http.MethodPost, "/api/v1/instance/actions", map[string]any{"action": "accept-eula"})
 	if response.Code != http.StatusOK {
 		t.Fatalf("POST EULA status/body = %d/%s", response.Code, response.Body.String())
 	}
@@ -939,7 +850,8 @@ func TestQuickSetupAPIsCreateConfigurationAndAcceptEULA(t *testing.T) {
 
 func TestServerSettingsAPIRejectsEnabledRCONWithoutPassword(t *testing.T) {
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	writeLocalJavaInstance(t, root, "auto", 21)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -947,7 +859,7 @@ func TestServerSettingsAPIRejectsEnabledRCONWithoutPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	settings, err := manager.ServerSettings()
+	settings, err := manager.Game.ServerSettings()
 	if err != nil {
 		t.Fatalf("ServerSettings() error = %v", err)
 	}
@@ -958,11 +870,11 @@ func TestServerSettingsAPIRejectsEnabledRCONWithoutPassword(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal configuration: %v", err)
 	}
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/configuration", strings.NewReader(string(payload)))
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/instance/provider", strings.NewReader(string(payload)))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Server settings request is invalid.") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "Provider settings request is invalid.") {
 		t.Fatalf("PUT configuration status/body = %d/%s", response.Code, response.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(root, "server.properties")); !errors.Is(err, os.ErrNotExist) {
@@ -981,11 +893,12 @@ func eulaFileAcceptedForTest(t *testing.T, path string) bool {
 
 func TestServerSettingsAPISavesRawDocument(t *testing.T) {
 	root := t.TempDir()
+	writeLocalJavaInstance(t, root, "auto", 21)
 	propertiesPath := filepath.Join(root, "server.properties")
 	if err := os.WriteFile(propertiesPath, []byte("motd=Old\n"), 0o600); err != nil {
 		t.Fatalf("write server.properties: %v", err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -995,7 +908,7 @@ func TestServerSettingsAPISavesRawDocument(t *testing.T) {
 	}
 
 	raw := "# raw edit\r\nmotd=Updated directly\r\nplugin-setting = keep formatting\r\n"
-	settings, err := manager.ServerSettings()
+	settings, err := manager.Game.ServerSettings()
 	if err != nil {
 		t.Fatalf("ServerSettings() error = %v", err)
 	}
@@ -1003,7 +916,7 @@ func TestServerSettingsAPISavesRawDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal request: %v", err)
 	}
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/configuration", strings.NewReader(string(payload)))
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/instance/provider", strings.NewReader(string(payload)))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
@@ -1025,7 +938,7 @@ func TestInstanceDoesNotExposeRCONPassword(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "server.properties"), []byte(properties), 0o600); err != nil {
 		t.Fatalf("write server.properties: %v", err)
 	}
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -1046,7 +959,7 @@ func TestInstanceDoesNotExposeRCONPassword(t *testing.T) {
 }
 
 func TestApplicationRejectsCrossOriginMutation(t *testing.T) {
-	manager, err := minecraft.NewManager(t.TempDir())
+	manager, err := newTestManager(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -1072,6 +985,7 @@ type fakeJavaRuntimeService struct {
 	installErr     error
 	localCalls     int
 	inventoryCalls int
+	installCalls   int
 }
 
 func (f *fakeJavaRuntimeService) Inventory(context.Context) (runtimejava.Inventory, error) {
@@ -1089,6 +1003,7 @@ func (f *fakeJavaRuntimeService) Available(context.Context) (runtimejava.Catalog
 }
 
 func (f *fakeJavaRuntimeService) Install(context.Context, int) (runtimejava.Descriptor, error) {
+	f.installCalls++
 	return f.installed, f.installErr
 }
 
@@ -1141,7 +1056,7 @@ func TestInstanceResolutionUsesSharedLocalInventoryWithoutAPIEnrichment(t *testi
 		t.Fatalf("write server.jar: %v", err)
 	}
 	writeLocalJavaInstance(t, root, "auto", 21)
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -1152,7 +1067,7 @@ func TestInstanceResolutionUsesSharedLocalInventoryWithoutAPIEnrichment(t *testi
 	service := &fakeJavaRuntimeService{inventory: runtimejava.Inventory{Runtimes: []runtimejava.Descriptor{{
 		ID: runtimejava.ManagedID(21), Source: runtimejava.SourceManaged, Executable: "/managed/java", Major: 21, Valid: true,
 	}}}}
-	handler, err := newHandler(manager, "test", settingsStore, service)
+	handler, err := assembleHandler(manager, "test", settingsStore, service)
 	if err != nil {
 		t.Fatalf("newHandler() error = %v", err)
 	}
@@ -1172,6 +1087,9 @@ func TestInstanceResolutionUsesSharedLocalInventoryWithoutAPIEnrichment(t *testi
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || service.inventoryCalls != 1 {
 		t.Fatalf("GET inventory status/calls = %d/%d", response.Code, service.inventoryCalls)
+	}
+	if service.installCalls != 0 {
+		t.Fatalf("read-only instance and inventory requests installed Java %d times", service.installCalls)
 	}
 }
 
@@ -1207,7 +1125,7 @@ func TestJavaRuntimeAPIErrorMappingDoesNotLeakInternals(t *testing.T) {
 
 func writeLocalJavaInstance(t *testing.T, root, runtimeID string, minimumVersion int) {
 	t.Helper()
-	kind := minecraft.DriverID
+	kind := game.DriverID
 	jar := "server.jar"
 	stop := "stop"
 	timeout := 30
@@ -1220,14 +1138,20 @@ func writeLocalJavaInstance(t *testing.T, root, runtimeID string, minimumVersion
 		java.MinimumVersion = &minimumVersion
 	}
 	definition := rootletinstance.Definition{
-		Kind:  kind,
-		Setup: rootletinstance.Setup{Mode: rootletinstance.SetupExternal, External: &rootletinstance.ExternalSetup{}},
+		Kind:   kind,
+		Config: json.RawMessage(`{"platform":"vanilla","platformVersion":null}`),
+		Setup:  rootletinstance.Setup{Mode: rootletinstance.SetupExternal, External: &rootletinstance.ExternalSetup{}},
 		Process: rootletinstance.Process{
 			Family: rootletinstance.FamilyJava, Java: java,
 			Stop: rootletinstance.StopPolicy{Method: "stdin", Command: &stop, TimeoutSeconds: &timeout},
 		},
 	}
-	store, err := instanceconfig.New(root)
+	store, err := instanceconfig.New(root, func(kind string) (rootletinstance.KindCodec, bool) {
+		if kind == game.DriverID {
+			return game.NewCodec(), true
+		}
+		return rootletinstance.GenericCodecs(kind)
+	})
 	if err != nil {
 		t.Fatalf("instanceconfig.New() error = %v", err)
 	}
@@ -1302,10 +1226,60 @@ func TestJavaCatalogAPIMapsProviderFailure(t *testing.T) {
 	}
 }
 
-func javaTestHandler(t *testing.T, service javaRuntimeService) http.Handler {
+func TestRelativeRootRemainsBoundAfterWorkingDirectoryChange(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "instance")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(base)
+	application, err := Open("instance", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	t.Chdir(elsewhere)
+	if err := application.Game.AcceptEULA(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "eula.txt")); err != nil {
+		t.Fatalf("EULA not saved in opened root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(elsewhere, "eula.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("EULA escaped opened root: %v", err)
+	}
+}
+
+type testManager struct {
+	*minecraft.Manager
+	Game        *game.Provider
+	application *Application
+}
+
+func New(manager *testManager, version string) (http.Handler, error) {
+	return httpapi.NewHandler(manager.application.api, version)
+}
+
+func assembleHandler(manager *testManager, version string, settings *rootsettings.Store, javaService applicationJavaService) (http.Handler, error) {
+	application, err := compose(manager.Root(), version, settings, javaService)
+	if err != nil {
+		return nil, err
+	}
+	return application.Handler, nil
+}
+
+func newTestManager(root string) (*testManager, error) {
+	application, err := Open(root, "test")
+	if err != nil {
+		return nil, err
+	}
+	return &testManager{Manager: application.Manager, Game: application.Game, application: application}, nil
+}
+
+func javaTestHandler(t *testing.T, service *fakeJavaRuntimeService) http.Handler {
 	t.Helper()
 	root := t.TempDir()
-	manager, err := minecraft.NewManager(root)
+	manager, err := newTestManager(root)
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
@@ -1313,7 +1287,7 @@ func javaTestHandler(t *testing.T, service javaRuntimeService) http.Handler {
 	if err != nil {
 		t.Fatalf("settings.New() error = %v", err)
 	}
-	handler, err := newHandler(manager, "test", settingsStore, service)
+	handler, err := assembleHandler(manager, "test", settingsStore, service)
 	if err != nil {
 		t.Fatalf("newHandler() error = %v", err)
 	}

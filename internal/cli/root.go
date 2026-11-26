@@ -13,7 +13,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tassis/rootlet/internal/app"
-	"github.com/tassis/rootlet/internal/minecraft"
 )
 
 func NewRootCommand(version string) *cobra.Command {
@@ -46,12 +45,7 @@ func serve(command *cobra.Command, root, listen, version string) error {
 	if err := requireLoopbackAddress(listen); err != nil {
 		return err
 	}
-	manager, err := minecraft.NewManager(root)
-	if err != nil {
-		return fmt.Errorf("initialize server manager: %w", err)
-	}
-
-	handler, err := app.New(manager, version)
+	application, err := app.Open(root, version)
 	if err != nil {
 		return fmt.Errorf("initialize HTTP application: %w", err)
 	}
@@ -67,14 +61,14 @@ func serve(command *cobra.Command, root, listen, version string) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", listen, err)
 	}
-	server.Handler = allowedHostHandler(handler, listener.Addr())
+	server.Handler = allowedHostHandler(application.Handler, listener.Addr())
 
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- server.Serve(listener)
 	}()
 
-	fmt.Fprintf(command.OutOrStdout(), "Rootlet %s is managing %s\n", version, manager.Root())
+	fmt.Fprintf(command.OutOrStdout(), "Rootlet %s is managing %s\n", version, application.Manager.Root())
 	fmt.Fprintf(command.OutOrStdout(), "Open http://%s\n", listener.Addr())
 
 	select {

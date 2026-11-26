@@ -8,39 +8,7 @@ import type {
   Runtime
 } from '#lib/rootlet.ts';
 import { apiRequest } from '#lib/api/client.ts';
-
-export interface SettingOption {
-  value: string;
-  label: string;
-}
-
-export interface SettingField {
-  key: string;
-  group: string;
-  label: string;
-  type: 'text' | 'password' | 'number' | 'boolean' | 'select';
-  default: string;
-  description: string;
-  options?: SettingOption[];
-  min?: number;
-  max?: number;
-}
-
-export interface ServerSettingsDocument {
-  exists: boolean;
-  properties: Record<string, string>;
-  fields: SettingField[];
-  raw: string;
-  revision: string;
-  unknownKeys: string[];
-  modifiedAt?: string;
-}
-
-export interface ServerSettingsUpdate {
-  properties?: Record<string, string>;
-  raw?: string;
-  revision: string;
-}
+import type { OnboardingDescription, OnboardingDraft, ProviderDescriptor } from '#lib/onboarding.ts';
 
 export interface InstanceConfigurationDocument {
   state: 'absent' | 'valid' | 'error';
@@ -128,12 +96,6 @@ export interface JavaCatalog {
   tipVersion: number;
 }
 
-export interface MinecraftVersionCatalog {
-  latestRelease: string;
-  versions: string[];
-  stale: boolean;
-}
-
 type APIReadinessCheck = Omit<ReadinessCheck, 'action'> & { action?: ReadinessCheck['action'] | 'bootstrap' };
 type APIInstance = Omit<Instance, 'readiness'> & { readiness: APIReadinessCheck[] };
 
@@ -147,14 +109,15 @@ const routes = {
   javaInventory: '/api/v1/java/inventory',
   javaCatalog: '/api/v1/java/catalog',
   javaInstall: '/api/v1/java/install',
-  minecraftVersions: '/api/v1/minecraft/versions',
+  providers: '/api/v1/providers',
+  describe: '/api/v1/onboarding/describe',
   runtime: '/api/v1/instance/runtime',
   prepare: '/api/v1/instance/prepare',
   logs: (after: number) => `/api/v1/instance/logs?${new URLSearchParams({ after: String(after) })}`,
   action: (action: 'start' | 'stop') => `/api/v1/instance/${action}`,
   command: '/api/v1/instance/command',
-  serverSettings: '/api/v1/configuration',
-  acceptEula: '/api/v1/setup/eula'
+  serverSettings: '/api/v1/instance/provider',
+  providerActions: '/api/v1/instance/actions'
 };
 
 export function getInstance(inspectManifest = false) {
@@ -180,10 +143,16 @@ export function saveInstanceConfiguration(update: InstanceConfigurationUpdate) {
   }, 'Unable to save instance configuration');
 }
 
-export type InstanceBootstrapRequest = { source: 'root'; javaRuntime?: string } | { source: 'upload'; content: string; javaRuntime?: string };
+export type InstanceBootstrapRequest = { source: 'root'; javaRuntime?: string } | { source: 'upload'; content: string; javaRuntime?: string } | { source: 'guided'; draft: OnboardingDraft };
+
+export interface BootstrapConfirmation {
+  configuration: InstanceConfigurationDocument;
+  // Recovery can confirm authority even when readiness cannot yet be refreshed.
+  readiness: ReadinessCheck[] | null;
+}
 
 export function bootstrapInstance(request: InstanceBootstrapRequest) {
-  return apiRequest<{ configuration: InstanceConfigurationDocument; readiness: ReadinessCheck[] }>(routes.instanceBootstrap, {
+  return apiRequest<BootstrapConfirmation>(routes.instanceBootstrap, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request)
@@ -243,8 +212,14 @@ export function installJavaRuntime(major: number) {
   }, `Unable to install Temurin ${major}`);
 }
 
-export function getMinecraftVersions() {
-  return apiRequest<MinecraftVersionCatalog>(routes.minecraftVersions, undefined, 'Unable to load Minecraft releases from Mojang');
+export function getProviders() {
+  return apiRequest<{ providers: ProviderDescriptor[] }>(routes.providers, undefined, 'Unable to load supported providers');
+}
+
+export function describeOnboarding(draft: OnboardingDraft) {
+  return apiRequest<OnboardingDescription>(routes.describe, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft)
+  }, 'Unable to validate onboarding parameters');
 }
 
 export function getRuntime() {
@@ -271,18 +246,20 @@ export function sendServerCommand(command: string) {
   }, 'Command failed');
 }
 
-export function getServerSettings() {
-  return apiRequest<ServerSettingsDocument>(routes.serverSettings, undefined, 'Unable to load server settings');
+export function getProviderSettings<T>() {
+  return apiRequest<T>(routes.serverSettings, undefined, 'Unable to load provider settings');
 }
 
-export function saveServerSettings(update: ServerSettingsUpdate) {
-  return apiRequest<ServerSettingsDocument>(routes.serverSettings, {
+export function saveProviderSettings<T>(update: unknown) {
+  return apiRequest<T>(routes.serverSettings, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(update)
-  }, 'Unable to save server settings');
+  }, 'Unable to save provider settings');
 }
 
-export function acceptMinecraftEULA() {
-  return apiRequest<{ message: string }>(routes.acceptEula, { method: 'POST' }, 'Unable to accept the Minecraft EULA');
+export function invokeProviderAction(action: string, params?: Record<string, unknown>) {
+  return apiRequest<{ message: string }>(routes.providerActions, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, params })
+  }, 'Unable to complete the provider action');
 }

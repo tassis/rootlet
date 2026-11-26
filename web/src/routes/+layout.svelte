@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { get, writable } from 'svelte/store';
+  import { get } from 'svelte/store';
   import { onMount, setContext } from 'svelte';
   import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
-  import '../app.css';
+  import '#app.css';
   import {
     Activity,
     AlertTriangle,
@@ -37,11 +37,11 @@
     getServerLogs,
     prepareInstance as requestInstancePreparation,
     runServerAction,
-    sendServerCommand
+    sendServerCommand,
+    type BootstrapConfirmation
   } from '#lib/api/rootlet.ts';
   import {
-    fallbackInstance,
-    fallbackRuntime,
+    createServerStores,
     serverContextKey,
     type Instance,
     type QuickSetupAction,
@@ -68,13 +68,7 @@
     { id: 'worlds', href: '/worlds', label: 'Worlds', caption: 'Rules and saves', icon: Globe2, capability: 'worlds' },
     { id: 'backups', href: '/backups', label: 'Backups', caption: 'World archives', icon: Archive, capability: 'backups' }
   ];
-  const instance = writable<Instance>(fallbackInstance);
-  const runtime = writable<Runtime>(fallbackRuntime);
-  const logs = writable<string[]>([]);
-  const loading = writable(true);
-  const actionPending = writable(false);
-  const settingsDirty = writable(false);
-  const configurationVersion = writable(0);
+  const { instance, runtime, logs, loading, actionPending, settingsDirty, configurationVersion } = createServerStores();
   let error = $state('');
   let setupAction = $state<QuickSetupAction>();
   let setupOpen = $state(false);
@@ -88,6 +82,8 @@
   let instanceRefreshQueued = false;
   let instanceManifestInspectionQueued = false;
   let instanceRefreshPromise: Promise<void> | undefined;
+  let authorityEpoch = 0;
+  let pendingInitializationGuidance = false;
   let logsInFlight = false;
   let discardDirtyOnNextNavigation = false;
 
@@ -130,11 +126,14 @@
         while (instanceRefreshQueued) {
           instanceRefreshQueued = false;
           const inspectQueuedManifest = instanceManifestInspectionQueued;
+          const epoch = authorityEpoch;
           instanceManifestInspectionQueued = false;
           try {
             const refreshed = await getInstance(inspectQueuedManifest);
+            if (epoch !== authorityEpoch) { instanceRefreshQueued = true; continue; }
             const current = get(instance);
             instance.set(preserveManifestInspection(current, refreshed, inspectQueuedManifest));
+            if (pendingInitializationGuidance && refreshed.configuration.state === 'valid') continueInitializationGuidance();
             error = '';
           } catch (cause) {
             error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
@@ -242,7 +241,28 @@
     onboardingVersion += 1;
   }
 
-  function promptForEula() {
+  function confirmInitialization(confirmation: BootstrapConfirmation) {
+    authorityEpoch += 1;
+    const configuration = confirmation.configuration;
+    instance.update((current) => ({
+      ...current,
+      name: configuration.definition?.name ?? current.name,
+      configuration: { state: configuration.state, exists: configuration.exists, revision: configuration.revision, path: configuration.configurationPath, diagnostics: configuration.diagnostics },
+      driver: { ...current.driver, id: configuration.definition?.kind },
+      initialization: { ...current.initialization, state: 'ready' },
+      readiness: confirmation.readiness ?? current.readiness
+    }));
+  }
+
+  function promptForEula(confirmation: BootstrapConfirmation) {
+    confirmInitialization(confirmation);
+    pendingInitializationGuidance = true;
+    if (confirmation.readiness !== null) continueInitializationGuidance();
+    else void refreshInstance();
+  }
+
+  function continueInitializationGuidance() {
+    pendingInitializationGuidance = false;
     const current = get(instance);
     const eula = current.readiness.find((check) => check.id === 'eula');
     if (eula && eula.state !== 'ready') {
@@ -372,6 +392,7 @@
     refreshAll,
     refreshInstance,
     initializeInstance,
+    confirmInitialization,
     prepareInstance,
     serverAction,
     sendCommand

@@ -28,9 +28,9 @@ Deliver Rootlet as a local-first, single-binary Minecraft server manager that is
 
 ## Current status
 
-**Current status:** in_progress
+**Current status:** paused
 
-- Phase in progress: Phase 2 — Instance Declaration Cutover
+- Phase deferred: Phase 2 — Instance Declaration Cutover (Tasks 13-14 deferred pending the planned frontend/backend refactor and real-world testing)
 
 ## Phase overview
 
@@ -61,8 +61,8 @@ The four product goals are not delivery phases. Phase 1 established the shared i
 ## Progress summary
 
 - Completed phases: Phase 1 — Instance Declaration Contract
-- Blocked: no blocker
-- Next phase: execute Phase 2 from its linked plan and checklist after implementation is authorized
+- Blocked: no blocker; remaining Phase 2 closure work was deferred by operator decision
+- Next phase: define the frontend/backend refactor, then decide whether to resume Phase 2 Tasks 13-14 against the resulting implementation
 
 ## Key decisions
 
@@ -85,4 +85,4 @@ The four product goals are not delivery phases. Phase 1 established the shared i
 
 ## Resume here
 
-- Continue from: Phase 2 Task 1 in `.ramblings/plans/2026-11-24-instance-declaration-cutover.md`; use the linked checklist as execution truth and do not preserve the archived development-era schema.
+- Continue from: the planned frontend/backend refactor; afterward reassess deferred Phase 2 Tasks 13-14 in `.ramblings/plans/2026-11-24-instance-declaration-cutover.md` using the linked checklist as execution truth.

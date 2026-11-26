@@ -1,10 +1,10 @@
 version: 1
 plan: .ramblings/plans/2026-11-24-instance-declaration-cutover.md
-status: in_progress
-active_task: close-13
+status: deferred
+active_task: null
 updated_at: "2026-11-25"
 execution_authorization: owner_authorized_implementation_no_publication
-next_action: "Resume cutover closure later with obsolete-path cleanup, documentation, provider disposition, and final review; UI browser verification was explicitly deferred."
+next_action: "Resume Tasks 13-14 only after the planned frontend/backend refactor and real-world testing establish a new closure point."
 parent_mission: Rootlet Product Foundation
 parent_phase: "Phase 2 — Instance Declaration Cutover"
 blockers: []
@@ -396,15 +396,17 @@ tasks:
     remaining: []
   - id: close-13
     title: Close the cutover
-    status: pending
+    status: deferred
     depends_on: [frontend-12]
-    evidence: []
+    evidence:
+      - "The operator explicitly deferred cutover cleanup, documentation/provider disposition, and closure verification on 2026-11-25 in favor of the planned frontend/backend refactor and later real-world testing."
     remaining:
       - "Remove obsolete behavior, update docs including the deferred Windows-verification boundary, and record full/browser/provider evidence."
   - id: final-review-14
     title: Final security and mission review
-    status: pending
+    status: deferred
     depends_on: [close-13]
-    evidence: []
+    evidence:
+      - "The operator explicitly deferred final security/mission review on 2026-11-25; Phase 2 remains incomplete and no final review approval is claimed."
     remaining:
       - "Resolve final review findings and audit every required closure evidence item before mission completion."

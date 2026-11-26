@@ -7,7 +7,7 @@
     type ServerSettingsDocument,
     type ServerSettingsUpdate,
     type SettingField
-  } from '#lib/api/rootlet.ts';
+  } from '#lib/providers/minecraft.ts';
 
   let {
     serverStatus,
@@ -53,7 +53,9 @@
   }));
   let visibleGroups = $derived(Object.keys(groupNames).filter((group) => filteredFields.some((field) => field.group === group)));
 
-  $effect(() => onDirtyChange(dirtyAny));
+  function reportDirty() {
+    onDirtyChange(fields.some((field) => properties[field.key] !== original[field.key]) || raw !== originalRaw);
+  }
 
   onMount(() => {
     loadSettings();
@@ -91,11 +93,13 @@
     revision = response.revision ?? '';
     unknownKeys = response.unknownKeys ?? [];
     modifiedAt = response.modifiedAt ?? '';
+    onDirtyChange(false);
   }
 
   function setValue(key: string, value: string) {
     properties = { ...properties, [key]: value };
     notice = '';
+    reportDirty();
   }
 
   function resetChanges() {
@@ -103,6 +107,7 @@
     else raw = originalRaw;
     error = '';
     notice = '';
+    reportDirty();
   }
 
   async function saveSettings() {
@@ -191,7 +196,7 @@
           value={raw}
           spellcheck="false"
           aria-label="Raw server.properties"
-          oninput={(event) => { raw = event.currentTarget.value; notice = ''; }}
+          oninput={(event) => { raw = event.currentTarget.value; notice = ''; reportDirty(); }}
         ></textarea>
       {:else}
         <div class="settings-meta">

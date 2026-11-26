@@ -1,6 +1,7 @@
 # Rootlet
 
-Rootlet is a portable Minecraft server management web UI. Put the compiled
+Rootlet is a portable game-server management web UI, with a Minecraft Java
+provider and generic Java, script, and executable launch support. Put the compiled
 binary in a server or modpack root, run it, and open the local URL printed in
 the terminal.
 
@@ -80,21 +81,30 @@ that slot, and the inventory refreshes when installation completes.
 ## Portable instance manifest
 
 Server-pack authors can ship `instance.toml` in the pack root. Rootlet previews
-and imports this file only when an operator explicitly confirms Import or
-Re-import. It never watches the file or uses it directly when starting the
-server.
+and imports this file only when an operator explicitly confirms initialization
+of an uninitialized root. It never watches the file or uses it directly when
+starting the server. Existing local authority cannot be re-imported or reset
+through the API.
+
+The development format keeps TOML `schema_version = 1` and local JSON
+`formatVersion = 2`. Provider fields belong to the table named by `kind`, such as
+`[minecraft-java]`; local definitions store canonical provider `config` separately
+from private `local.providerState`. This is an unreleased format cutover, not a
+migration: old shapes (including `[minecraft]`) are rejected without rewriting
+their bytes. Repair or remove incompatible files manually.
 
 A vanilla, Paper, or Fabric JAR definition can use:
 
 ```toml
 schema_version = 1
 name = "Example Fabric Pack"
-version = "1.0.0"
 kind = "minecraft-java"
 
-[process]
-working_directory = "."
-args = ["nogui"]
+[setup]
+mode = "external"
+
+[minecraft-java]
+platform = "fabric"
 
 [process.java]
 mode = "jar"
@@ -103,6 +113,7 @@ initial_heap = "1G"
 maximum_heap = "4G"
 jvm_args = []
 jar = "fabric-server-launch.jar"
+args = ["nogui"]
 
 [process.stop]
 method = "stdin"
@@ -116,11 +127,13 @@ loader instead of wrapping its launch scripts:
 ```toml
 schema_version = 1
 name = "Traveler's Echoes"
-version = "1.0.0"
 kind = "minecraft-java"
 
-[process]
-args = ["nogui"]
+[setup]
+mode = "external"
+
+[minecraft-java]
+platform = "forge"
 
 [process.java]
 mode = "argfile"
@@ -130,6 +143,7 @@ maximum_heap = "6G"
 jvm_args = ["-XX:+UseG1GC"]
 unix_args_file = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/unix_args.txt"
 windows_args_file = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/win_args.txt"
+args = ["nogui"]
 
 [process.stop]
 method = "stdin"
@@ -147,27 +161,27 @@ After Import, Rootlet stores the complete normalized definition and machine-loca
 selections in `.rootlet/instance.json`. This file is the sole source used by
 readiness checks, Start, and the Instance editor. A successful Start snapshots
 the stop policy so an owned process can still be stopped if local JSON later
-becomes unreadable. Editing or replacing `instance.toml` has no effect until
-another explicit Re-import.
+becomes unreadable. Editing or replacing `instance.toml` has no effect on an
+initialized Instance.
 
 The Instance page uses revision tokens to reject stale writes and permits changes
 only while the process is offline. Quick Setup can create local configuration
-without creating a portable manifest. Import and Re-import show a read-only
-preview, diagnostics, host readiness, and local-state preservation before any
-write occurs.
+without creating a portable manifest. Provider identity, platform, and adopted
+setup inputs are fixed at initialization. Name, memory, arguments and permitted
+runtime settings remain editable; there is no reset, cleanup, platform switch,
+or world conversion operation.
 
 The Java runtime selector is deliberately local and is never exported. `Auto`
 chooses a compatible managed runtime first, then runtimes discovered through
 `JAVA_HOME`, `PATH`, and common platform locations. An explicit managed or
-system runtime ID remains in local JSON until deliberately changed. Java-to-Java
-Re-import preserves that selection; changing to script or executable clears it.
+system runtime ID remains in local JSON until deliberately changed.
 
 Export always produces canonical portable TOML and excludes local runtime IDs,
 Rootlet format metadata, RCON secrets, comments, and source formatting. Download
 does not modify disk. Overwriting the managed-root `instance.toml` requires a
 separate confirmation and rejects destination or local-configuration races.
 
-If `.rootlet/instance.json` is malformed, Rootlet reports its exact path and
+If `.rootlet/instance.json` is malformed, Rootlet reports configuration
 diagnostics, disables Start and configuration-dependent operations, and does not
 fall back to `instance.toml` or repair the file automatically. Repair or delete
 the local JSON manually, then reload. Stop remains available for a process that
@@ -185,15 +199,15 @@ yet.
 ```toml
 schema_version = 1
 name = "Script Pack"
-kind = "minecraft-java"
+kind = "generic-server"
 
-[process]
-working_directory = "."
-args = ["--nogui"]
+[setup]
+mode = "external"
 
 [process.script]
 unix = "run.sh"
 windows = "run.bat"
+args = ["--nogui"]
 
 [process.stop]
 method = "terminate"
@@ -205,13 +219,14 @@ Executable definitions start a program directly without invoking a shell:
 ```toml
 schema_version = 1
 name = "Worker"
+kind = "generic-server"
 
-[process]
-working_directory = "."
-args = ["--config", "config/server.toml"]
+[setup]
+mode = "external"
 
 [process.exec]
 command = "bin/server"
+args = ["--config", "config/server.toml"]
 
 [process.stop]
 method = "stdin"
@@ -227,8 +242,29 @@ rcon.port=25575
 rcon.password=change-me
 ```
 
-The RCON password remains server-side and is never included in the instance
-API. Binding RCON to localhost is recommended.
+The RCON password is excluded from instance summaries and portable exports.
+The intentional operator-facing provider settings editor can read and replace
+the full `server.properties` document, including credentials. Binding RCON to
+localhost is recommended.
+
+### Provider API
+
+- `GET /api/v1/providers` lists supported kinds and public capabilities.
+- `POST /api/v1/onboarding/describe` accepts partial draft parameters, returning
+  provider-owned fields/options/diagnostics. It does not initialize, install,
+  accept licenses, or start processes; the browser owns navigation order.
+- `POST /api/v1/instance/bootstrap` explicitly adopts `root`, `upload`, or a
+  structured `guided` draft, once only. Changing an unsubmitted kind/platform
+  discards its entire draft; an in-flight submission freezes switching.
+- `GET/PUT /api/v1/instance/configuration` reads the public common configuration
+  and performs revision-guarded runtime updates, never private-state writes.
+- `GET/PUT /api/v1/instance/provider` handles provider-owned operational settings
+  with their own revision. `POST /api/v1/instance/actions` invokes only named,
+  allowlisted actions of the stored provider, such as `accept-eula`.
+
+The former Minecraft versions, `/api/v1/configuration`, and `/api/v1/setup/eula`
+endpoints have been removed, without compatibility aliases. Java runtime,
+Prepare, Start, Stop, console and log APIs retain their generic responsibilities.
 
 Rootlet currently has no user authentication, so its HTTP listener is restricted
 to loopback addresses. Use an authenticated reverse proxy or SSH port forwarding

@@ -1,0 +1,121 @@
+version: 1
+plan: .ramblings/plans/2026-11-25-backend-boundaries.md
+status: completed
+active_task: null
+updated_at: '2026-11-25'
+next_action: null
+blockers: []
+baseline: "go test ./internal/app ./internal/minecraft -run 'TestMinecraftVersions|TestJavaRuntimeAPI' -count=1 — passed before edits"
+tasks:
+  - {id: 1, title: 建立契約測試基線, status: completed}
+  - id: 2
+    title: 抽出版本目錄 HTTP 路由並驗證
+    status: completed
+    evidence: 基線重跑、go test ./internal/httpapi ./internal/app -count=1、go test ./... 均通過；測試替身覆蓋成功、三種 provider 錯誤與未知錯誤。
+  - id: 3
+    title: 分離服務組裝並遷移所有 HTTP 路由
+    status: completed
+    evidence: 全部 23 個 Huma 操作的 method/path 與重構前一致；go test ./internal/httpapi ./internal/app ./internal/java -count=1 及 go test ./... 通過。OpenAPI、SPA、跨來源請求與共用 Java inventory 均由既有測試涵蓋。
+  - id: 4
+    title: 將模型與可攜宣告改名為 server 與 packfile
+    status: completed
+    baseline: go test ./... — passed before Task 4 edits
+    evidence:
+      - go test ./internal/server ./internal/packfile -count=1 — passed
+      - go test ./... -count=1 — passed after migration
+      - go test -race ./internal/server ./internal/packfile ./internal/instanceconfig ./internal/httpapi ./internal/app — passed
+      - gofmt -l internal/app internal/httpapi internal/instanceconfig internal/minecraft internal/server internal/packfile — no output
+      - git diff --check — passed
+      - No authored Go imports reference internal/instance or internal/manifest; parser fixtures moved unchanged, schema and OpenAPI test expectations unchanged.
+  - id: 5
+    title: Java 移至 runtime 並明確注入盤點及安裝能力
+    status: completed
+    baseline: go test ./... — passed before Task 5 edits
+    evidence:
+      - Pure internal/java to internal/runtime/java relocation followed by go test ./... — passed
+      - go test ./... -count=1 — passed after extraction and injection changes
+      - go test -race ./internal/runtime/java ./internal/minecraft ./internal/app ./internal/httpapi ./internal/cli — passed
+      - GOOS=windows GOARCH=amd64 go test -c -o /tmp/opencode/rootlet-task5-java-windows.test.exe ./internal/runtime/java — compiled, not executed
+      - GOOS=windows GOARCH=amd64 go test -c -o /tmp/opencode/rootlet-task5-minecraft-windows.test.exe ./internal/minecraft — compiled, not executed
+      - GOOS=windows GOARCH=amd64 go test -c -o /tmp/opencode/rootlet-task5-app-windows.test.exe ./internal/app — compiled, not executed
+      - gofmt -l internal/runtime/java internal/minecraft internal/app internal/httpapi internal/cli internal/server — no output; git diff --check passed
+      - No authored Go imports of internal/java, no inventory-to-installer type assertion, no old Java selection implementation retained in Minecraft.
+    notes:
+      - CLI uses app.Open to construct one Java service and inject it into Manager and HTTP; legacy constructors/setters remain for Task 11 cleanup.
+      - Runtime owns selection and argv assembly using named structs; original host target validation, typed capability errors and verified staging remain in Minecraft until subsequent extraction.
+      - Installer capability is explicit; read-only instance/inventory inspection and managed readiness do not install. Replacement shares operation gate and rejects active runtime states.
+      - Read-only review identified a dependency replacement race; fixed with the operation gate, covered by a new test, and re-reviewed with no remaining blocking/high findings.
+  - id: 6
+    title: 穩定交易並分離 serverconfig 與 serverstate
+    status: completed
+    baseline: go test ./... -count=1 and go test -race ./internal/instanceconfig ./internal/minecraft ./internal/app — passed
+    evidence:
+      - go test -race ./internal/store/serverstate ./internal/serverconfig ./internal/minecraft ./internal/app — passed
+      - go test ./... and git diff --check — passed
+      - Added concurrent service CAS, adoption source revalidation, export pre-replace failure/post-replace sync recovery, and local post-replace reload tests.
+    notes:
+      - Storage owns portable multi-file transactions and private byte verification; service owns update/completion policy and uses Save(expected). Temporary instanceconfig bridge scheduled for removal in Task 11.
+      - Review findings about cross-process locks and globally immutable adoption snapshots concern pre-existing behavior outside this plan; no stronger guarantees claimed. Post-replace sync ambiguity preserved and tested; portable post-read identity checks strengthened.
+  - id: 7
+    title: 抽出具驗證與清理責任的 process 執行模組
+    status: completed
+    evidence:
+      - go test ./... -count=1 and go test -race ./internal/process ./internal/minecraft — passed
+      - Process Handle now owns exec.Cmd, tree attachment, stdin, signal/wait and cleanup; verified staging/preparation runner moved without removing integration coverage.
+      - GOOS=windows GOARCH=amd64 go test -c for process and minecraft — compiled only, not runtime verified
+  - id: 8
+    title: 抽出 Minecraft provider 並保留 artifact 鎖定時序
+    status: completed
+    evidence:
+      - go test ./... -count=1 — passed after provider extraction
+      - Managed adapters/fixtures, version cache, properties/EULA, console policy, preparation plan/execution and Fabric closure staging now reside under provider/minecraft.
+      - Completion commits stay in the coordinator; provider returns launch and locked revision. Existing installer/cache/cancellation integration tests retained.
+      - Windows managed tests cross-compiled; no live Windows verification claimed.
+  - id: 9
+    title: 建立 lifecycle.Manager 並完成 app 與 HTTP 接線
+    status: completed
+    evidence:
+      - go test ./... and race tests across lifecycle/process/providers/serverconfig/app/httpapi/cli — passed
+      - go list -deps ./internal/lifecycle contains no concrete Minecraft provider, HTTP or app package.
+      - Added composition coverage for generic service with no Java/game, and injected launch guard preventing start.
+      - Windows lifecycle tests cross-compiled only.
+    notes:
+      - Shared provider request/results and capability interfaces live in internal/provider to avoid a provider-to-lifecycle dependency cycle; no registry or empty namespace package.
+      - Test fixture constructors remain test-only; production Manager requires composed dependencies and owns one process handle.
+  - id: 10
+    title: 合併重複資料 mapping 並按功能整理 HTTP
+    status: completed
+    evidence:
+      - go test ./... -count=1 and git diff --check — passed
+      - HTTP router now composes named Dependencies; instance/settings/lifecycle/Java handlers keep their input/output models with their responsibility. Duplicate export preview projection consolidated.
+      - Lifecycle paths/errors/dependencies/managed preparation and platform script helper files consolidated; redundant single-call staged-script adapter removed.
+    notes:
+      - Runtime dependencies are now immutable after construction; production replacement setters removed. Removed the now-obsolete dependency-replacement test rather than retaining tests for a test-only fixture hook.
+  - id: 11
+    title: 移除過渡入口並執行完整安全與整合驗證
+    status: completed
+    evidence:
+      - make test — passed on final code; existing 26 frontend tests passed, svelte-check reported 0 errors/0 warnings, static SPA build and go test ./... passed
+      - go test -race ./internal/lifecycle ./internal/process ./internal/provider/minecraft/... ./internal/serverconfig ./internal/store/serverstate ./internal/app ./internal/httpapi — passed
+      - go vet ./... and git diff --check — passed; gofmt -l internal returned no files
+      - go build -o /tmp/opencode/rootlet-backend-boundaries ./cmd/rootlet — passed; binary version command returned 0.1.0-dev
+      - Final Windows lifecycle/serverstate/app test binaries cross-compiled; not executed on Windows
+      - All 23 HTTP method/path registrations match original app.go; no authored web, cmd/rootlet, go.mod or go.sum changes
+      - No Go imports reference old instance, manifest, instanceconfig, java or minecraft paths; obsolete empty directories removed
+      - Production app.New, runtime replacement setters, instanceconfig bridge and process compatibility module removed; fixture-only helpers stay in tests
+      - Lifecycle production dependency graph contains no concrete game provider/HTTP/app, and provider/store/runtime graphs have no reverse lifecycle dependency
+    notes:
+      - Final review found relative-root authority drift and cancellation after final staging; both fixed and covered by business-level tests. Follow-up review found no remaining newly introduced blocking/high issues.
+      - Removed redundant Open composition test and obsolete runtime replacement test; new tests target operational rules, configuration authority, conflicts and safety rather than mechanical mappings.
+      - Existing onboarding and front-end source are unchanged. No browser, live-provider smoke or live Windows results claimed; previously deferred cutover/mission work remains deferred.
+      - No commit or publication performed.
+design_constraints:
+  - new_or_changed_tests_focus_on_business_rules_and_user_data_execution_safety
+  - no_new_tests_for_mechanical_moves_getters_or_standard_library_behavior
+  - existing_onboarding_flow_unchanged
+  - no_single_call_wrappers_without_policy_or_migration_need
+  - merge_files_by_responsibility_not_by_line_count
+  - no_one_function_or_dto_only_files
+  - named_structs_for_cohesive_repeated_mappings
+  - public_security_projections_remain_explicit
+  - no_publication

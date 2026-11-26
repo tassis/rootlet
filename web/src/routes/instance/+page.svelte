@@ -1,10 +1,14 @@
 <script lang="ts">
   import { getContext } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { Box, WandSparkles } from '@lucide/svelte';
   import InstanceConfiguration from '#components/InstanceConfiguration.svelte';
+  import InstanceManifestDialog from '#components/InstanceManifestDialog.svelte';
   import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
+  import type { BootstrapConfirmation } from '#lib/api/rootlet.ts';
 
-  const { instance, runtime, loading, settingsDirty, configurationVersion, refreshInstance, initializeInstance } = getContext<ServerContext>(serverContextKey);
+  const { instance, runtime, loading, settingsDirty, configurationVersion, refreshInstance, initializeInstance, confirmInitialization } = getContext<ServerContext>(serverContextKey);
   let frozenRevision = $state<string | null>(null);
   let configurationKey = $derived(`${$configurationVersion}:${frozenRevision ?? $instance.configuration.revision ?? 'absent'}`);
 
@@ -12,6 +16,11 @@
     if (dirty && frozenRevision === null) frozenRevision = $instance.configuration.revision;
     if (!dirty) frozenRevision = null;
     settingsDirty.set(dirty);
+  }
+
+  async function configurationSaved(confirmation?: BootstrapConfirmation) {
+    if (confirmation) confirmInitialization(confirmation);
+    await refreshInstance();
   }
 </script>
 
@@ -26,6 +35,7 @@
     <h2>Define what Rootlet should manage</h2>
     <p>{#if $instance.initialization.state === 'manifest-detected'}Rootlet found <code>instance.toml</code>, but it has not been imported. Initialize this Instance to review the detected file or choose another setup method.{:else}No local Instance definition exists yet. Initialize when you are ready to choose a game and launch method; you can continue exploring Rootlet first.{/if}</p>
     <button type="button" onclick={initializeInstance}><WandSparkles size={15} /> Initialize Instance</button>
+    <button type="button" onclick={() => goto('/instance?action=import')}>Import declaration</button>
   </div>
 {:else}
   {#key configurationKey}
@@ -33,9 +43,13 @@
       serverStatus={$runtime.status}
       instance={$instance}
       onDirtyChange={configurationDirtyChanged}
-      onSaved={refreshInstance}
+      onSaved={configurationSaved}
     />
   {/key}
+{/if}
+
+{#if !$instance.configuration.exists && page.url.searchParams.get('action') === 'import'}
+  <InstanceManifestDialog mode="import" serverStatus={$runtime.status} detectedManifest={$instance.initialization.manifestExists} onClose={() => { void goto('/instance', { replace: true }); }} onSaved={configurationSaved} />
 {/if}
 
 <style>

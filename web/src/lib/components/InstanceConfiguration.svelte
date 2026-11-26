@@ -9,10 +9,12 @@
     getInstanceConfiguration,
     getJavaInventory,
     saveInstanceConfiguration,
+    type BootstrapConfirmation,
     type InstanceConfigurationDocument,
     type JavaRuntimeDescriptor
   } from '#lib/api/rootlet.ts';
   import type { Instance, InstanceDefinition, InstanceLocalState, ServerStatus } from '#lib/rootlet.ts';
+  import { minecraftIdentity } from '#lib/providers/minecraft.ts';
 
   type EditorSection = 'identity' | 'launch';
 
@@ -20,7 +22,7 @@
     serverStatus: ServerStatus;
     instance: Instance;
     onDirtyChange: (dirty: boolean) => void;
-    onSaved: () => Promise<void> | void;
+    onSaved: (confirmation?: BootstrapConfirmation) => Promise<void> | void;
   } = $props();
 
   let document = $state.raw<InstanceConfigurationDocument>();
@@ -44,6 +46,7 @@
   const dialogMode = $derived(action === 'export' && document?.state === 'valid' ? 'export' : action === 'import' && !document?.exists ? 'import' : undefined);
   const dirty = $derived(Boolean(definition && local && baseline && snapshot() !== baseline));
   const managed = $derived(definition?.setup.mode === 'managed');
+  const gameConfig = $derived(minecraftIdentity(definition));
   const runtimePolicy = $derived(local?.java?.runtime ?? 'auto');
   const editorTitle = $derived(requestedSection === 'identity' ? 'Edit Instance name' : 'Edit execution');
   const externallyChanged = $derived(Boolean(document?.revision && instance.configuration.revision && document.revision !== instance.configuration.revision));
@@ -226,7 +229,11 @@
     if (dirty && !window.confirm('Discard this draft and load the externally changed configuration?')) return;
     void load();
   }
-  async function manifestSaved() { await load(); await onSaved(); }
+  async function manifestSaved(confirmation?: BootstrapConfirmation) {
+    if (confirmation) applyDocument(confirmation.configuration);
+    else await load();
+    await onSaved(confirmation);
+  }
 </script>
 
 <div class="instance-view">
@@ -253,7 +260,7 @@
       <div class="overview-grid">
         <article class="overview-card identity-card">
           <div class="card-heading"><div class="card-icon"><Box size={19} /></div><div><span>IDENTITY</span><h2>{definition.name ?? 'Unnamed Instance'}</h2></div><button type="button" class="edit" disabled={serverStatus !== 'offline'} onclick={() => openEditor('identity')}><Pencil size={13} /> Edit</button></div>
-          <div class="summary-grid"><div><span>Kind</span><strong>{definition.kind}</strong></div><div><span>Setup</span><strong>{definition.setup.mode}</strong></div>{#if definition.minecraft}<div><span>Game</span><strong>Minecraft{managed && definition.minecraft.version ? ` ${definition.minecraft.version}` : ''}</strong></div><div><span>Platform</span><strong>{definition.minecraft.platform}</strong></div>{/if}</div>
+          <div class="summary-grid"><div><span>Kind</span><strong>{definition.kind}</strong></div><div><span>Setup</span><strong>{definition.setup.mode}</strong></div>{#if gameConfig}<div><span>Game</span><strong>Minecraft{managed && typeof gameConfig.version === 'string' ? ` ${gameConfig.version}` : ''}</strong></div><div><span>Platform</span><strong>{typeof gameConfig.platform === 'string' ? gameConfig.platform : 'Unknown'}</strong></div>{/if}</div>
         </article>
 
         <article class="overview-card execution-card">

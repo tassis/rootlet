@@ -1,0 +1,159 @@
+version: 1
+plan: .ramblings/plans/2026-11-25-game-neutral-core.md
+brief: .ramblings/briefs/2026-11-25-game-neutral-core.md
+status: completed
+active_task: null
+updated_at: '2026-11-25'
+next_action: 本計畫實作與可執行驗證已完成；保留列明的 browser-root／live provider／Windows 實測限制。不 commit／push，不恢復原 mission deferred 工作。
+blockers: []
+decisions:
+  format_cutover: confirmed_direct_unreleased_change_keep_toml_schema1_json_format2_no_legacy_migration
+  local_document_shape: planned_common_config_core_local_provider_state_no_schema_bump
+  operational_edits_after_initialization: confirmed_name_memory_argv_and_runtime_parameters_editable_game_identity_platform_fixed
+  wizard_validation: confirmed_parameter_completeness_and_validity_only_no_step_order_or_history
+  source: explicit_user_decision_2026_11_25
+locked_requirements:
+  - kind_selects_same_named_root_table
+  - provider_owns_game_types_validation_defaults_and_catalog_rules
+  - no_game_specific_endpoints_in_common_httpapi
+  - frontend_owns_navigation_and_can_use_game_adapters
+  - platform_change_discards_entire_unsubmitted_instance_draft
+  - initialized_identity_cannot_change
+  - runtime_parameters_remain_editable
+  - retain_current_toml_and_json_schema_versions
+  - no_backend_wizard_step_state_or_order_validation
+  - no_reset_cleanup_migration_or_platform_switch_features
+  - user_manages_file_deletion
+  - new_tests_focus_on_business_rules_and_operational_safety
+  - lifecycle_tests_are_game_neutral
+  - fabric_and_other_game_live_tests_belong_to_provider
+  - cross_layer_game_cases_belong_to_integration
+  - no_publication
+tasks:
+  - id: 1
+    title: 核對已定契約並記錄基線
+    status: completed
+    depends_on: []
+    evidence:
+      - go test ./... — passed before game-neutral-core implementation
+      - npm test in web — 26 existing tests passed
+      - Confirmed schema1/format2 retained; runtime edits allowed; provider identity fixed; no backend wizard step/order state.
+  - id: 2
+    title: 建立無循環的中立資料與 codec 接縫
+    status: completed
+    depends_on: [1]
+    evidence:
+      - go test ./... and go vet ./... — passed after additive contracts
+      - git diff --check — passed
+      - go list imports confirmed server/packfile/serverstate have no operational-provider or lifecycle dependency introduced by codec contracts
+    notes:
+      - Added DefinitionEnvelope, canonical provider definition, immutable source/definition/state inputs, trusted declared-field provenance, and independent declaration/state/update policies.
+      - Wizard lookup is separate from initialized operational Services; only groups/fields/options/parameter diagnostics/catalog status are modeled, no backend step state.
+      - Review issues around snapshot aliasing, omitted-vs-explicit values and wizard lookup ownership resolved; follow-up found no remaining blocking/high Task 2 contract issues.
+      - Existing read/write paths unchanged. Application codec lookup wiring follows concrete codec in Task 3 and storage constructor cutover in Task 5. No interface/mapping-only tests added.
+  - id: 3
+    title: 加法式建立 Minecraft codec 與 wizard 規則
+    status: completed
+    depends_on: [2]
+    evidence:
+      - go test ./internal/provider/minecraft/... and go test ./... — passed
+      - go vet ./... and git diff --check — passed
+      - Concrete codec business tests cover kind table, invalid/unknown game config, editable runtime versus immutable identity/adopted input, and monotonic artifact/completion authority.
+      - Wizard business tests cover missing parameters without catalog I/O, valid complete input, explicit invalid stop, fresh/stale/unavailable catalog states and sanitized failure.
+    notes:
+      - Added rootless codec and independent wizard, provider-owned maintained catalog and trust policy. Existing parser/storage remain unchanged until Task 5.
+      - Added shared pure envelope validation for common execution data; no step/order state or schema bump.
+      - Review findings around adopted setup identity and stop provenance fixed and re-reviewed without remaining high findings.
+  - id: 4
+    title: 先將遊戲測試歸位並移除私有 fixture 耦合
+    status: completed
+    depends_on: [3]
+    evidence:
+      - go test ./... — passed after migration
+      - go test -race ./internal/lifecycle ./internal/integration ./internal/provider/minecraft/... — passed
+      - No concrete game imports, Fabric/NeoForge/Minecraft fixtures or game-specific cases remain in lifecycle tests.
+    notes:
+      - Fabric live case now uses public Provider.Stage and process runner in provider/minecraft; remains opt-in and was not run live.
+      - Managed installation, real game/runtime/manager workflows and provider-specific launch/staging cases moved to internal/integration. Player parsing belongs to provider/minecraft.
+      - Integration fixtures own Store/Service/Game dependencies and compose public lifecycle constructors, without reaching into lifecycle private fields. Installer timeout is an explicit constructor policy option.
+      - Exposed real shared launch resolution/staging services instead of exporting private state for tests. Generic log/hook/script/process rules remain in lifecycle/process tests.
+      - Removed private-field-only bootstrap mutex test; retained public concurrent Start/configuration and state CAS/export business coverage. RCON integration no longer fabricates private stopping/clock state.
+  - id: 5
+    title: Backend 同批切換 packfile 儲存 mutation 與 lifecycle
+    status: completed
+    depends_on: [4]
+    evidence:
+      - go test ./... -count=1 — passed on active cutover
+      - go test -race ./internal/lifecycle ./internal/integration ./internal/store/serverstate ./internal/serverconfig ./internal/provider/minecraft/... ./internal/app ./internal/httpapi — passed
+      - go vet ./... and git diff --check — passed
+      - Windows store/lifecycle/integration test binaries cross-compiled at this checkpoint; no Windows execution claimed
+      - Business integration covers kind-selected parse/export, invalid/old table rejection, runtime name/heap/argv edits, invalid heap relationship without revision change, immutable kind/platform, private-state tampering without fallback/rewrite, and repeated initialization rejection.
+    notes:
+      - App constructs rootless codec lookup before Store; Portable import/export and Store load/save now use codecs. Schema1/format2 retained; Definition.minecraft replaced by canonical config and providerState is required in local JSON.
+      - Common acquisition/runtime records remain typed and stored once; provider-private data is separate. Codec receives immutable managed/data projection; StateService preserves server authority and Store applies current-kind identity/transition checks under CAS lock.
+      - Local initialization takes verified input snapshots and copies codec output before validation; generic transport/hash/path safety retained, game host policy belongs to provider.
+      - Lifecycle resolves services from persisted kind and retains successful Start services for Stop/commands/cleanup. Observation is independently selected from stored kind when no process is owned. Identity is rechecked after preparation.
+      - Game query/graceful-stop/reply interpretation moved behind provider Console capabilities; no list/stop command rules remain in lifecycle.
+      - Removed old game-specific packfile parser/model helpers and structural serialization/getter test cases; retained business declaration validation/round-trip, store CAS/atomic failures, provider trust and integration safety coverage.
+      - HTTP write DTO separates editable runtime input from persisted providerState and public configuration clears private state. Old game endpoint adapters and frontend data models remain for Tasks 6–7; this is not yet a completed paired binary/UI delivery.
+  - id: 6
+    title: 通用 HTTP 與安全公開投影
+    status: completed
+    depends_on: [5]
+    evidence:
+      - go test ./... -count=1 — passed
+      - go test -race ./internal/lifecycle ./internal/integration ./internal/store/serverstate ./internal/serverconfig ./internal/provider/minecraft/... ./internal/app ./internal/httpapi — passed
+      - go vet ./... and git diff --check — passed
+      - Business cases cover partial and explicit-null drafts, arbitrary parameter order, missing/forged input rejection, guided generic/Minecraft adoption without execution, repeated initialization preserving bytes, stored-kind actions and unpublished operations rejected, and removed routes returning non-HTML 404.
+    notes:
+      - Added providers/describe/guided bootstrap/current-provider settings/actions; removed Minecraft versions, old configuration and EULA endpoints without compatibility aliases.
+      - HTTP has no concrete game error imports. Providers classify public problems and own explicit config/settings projections; core cannot serialize providerState or acquisition authority in the configuration response.
+      - Provider settings preserve the existing intentional operator-facing raw document/password editor and its file revision; common name/heap/argv/runtime editing stays at instance/configuration. Settings schema is provider-owned opaque JSON, not a core Minecraft model.
+      - OpenAPI models provider payload as opaque objects and allows partial/null draft common parameters; semantic submit completeness remains independently enforced. Frontend migration still required for delivery.
+  - id: 7
+    title: 前端消費 wizard 資料並保留遊戲適配
+    status: completed
+    depends_on: [6]
+    evidence:
+      - npm test — 23 business tests passed; npm run check — zero errors/warnings; npm run build — static SPA built in web/dist
+      - Svelte MCP sections/docs read before changes; autofixer on every changed Svelte file reports no issues/suggestions.
+      - Draft tests cover complete identity reset, all async read/error channels fenced, same-platform stale validation, frozen submission, lost-response authority recovery without retry, unresolved outcome and single-flight monotonic confirmation.
+    notes:
+      - Replaced frontend compatibility catalog and TOML builder with provider describe options/diagnostics and structured guided bootstrap; removed obsolete catalog/builder source and duplicate tests.
+      - Platform/kind/method reset replaces whole draft and generation-keyed controls, including uncommitted DOM values. Existing initialized identity routes to runtime settings rather than offering reset/platform switching.
+      - Root/upload adoption also freezes submission and recovers authority after response loss; upload file reads ignore late success/error. Confirmation updates layout authority epoch so older reads cannot undo adoption.
+      - Unknown readiness is separate from an empty authoritative list; post-initialization EULA/RCON/preparation guidance waits for successful readiness refresh.
+      - Preliminary isolated browser run completed generic guided adoption, explicit Start, command echo and Stop. Final browser matrix and latest generation-keyed reset verification remain Task 9.
+  - id: 8
+    title: 收斂舊模型與遷移接縫
+    status: completed
+    depends_on: [7]
+    evidence:
+      - go test ./... -count=1 and git diff --check — passed
+      - go list -test import inspection — server/packfile/serverstate/serverconfig/lifecycle/httpapi and their tests have no concrete game provider imports
+      - npm run check/build — passed; autofixer on touched settings/identity components reports no issues/suggestions
+    notes:
+      - Moved EULA sentinel entirely to Minecraft provider and removed core alias; removed obsolete reset-required alias in favor of neutral immutable-identity error.
+      - Serverconfig transaction/acquisition cases now use generic managed test capability with explicit stop; real Minecraft platform/config rules remain provider/integration responsibility.
+      - Frontend concrete settings schema and public identity presentation live in a static Minecraft adapter, not generic API/model types. Removed unused old-shape game fixtures; core has no reverse game-model alias or frontend compatibility catalog.
+      - README now documents kind-named tables, canonical config/private providerState split, generic API and fixed identity, intentional raw operator settings surface, schema1/format2 retained and rejection-without-rewrite of old shapes. Prior mission/deferred state unchanged.
+      - Bounded final review found no remaining blocking/high issues in reviewed boundary/recovery scope.
+  - id: 9
+    title: 驗收完整 binary 與業務流程
+    status: completed
+    depends_on: [8]
+    evidence:
+      - make test — passed after final acceptance fixes; 23 frontend business tests, zero Svelte check errors/warnings, static SPA build and all Go suites passed; npm audit reported zero vulnerabilities
+      - go test -race ./internal/lifecycle ./internal/process ./internal/serverconfig ./internal/store/serverstate ./internal/provider/minecraft/... ./internal/integration ./internal/app ./internal/httpapi — passed
+      - go vet ./... and git diff --check — passed
+      - go build -o /tmp/opencode/rootlet-game-neutral ./cmd/rootlet — passed with current web/dist embedded
+      - go list -deps core audit and go list -test import inspection — no concrete game provider dependency in core packages or their tests; authored frontend has no old endpoints/catalog/builder or upward imports
+      - Current Windows amd64 store/lifecycle/integration/app test binaries cross-compiled successfully; not executed
+      - Isolated agent-browser — generic guided initialization, explicit Start/command echo/Stop; latest binary upload adoption, explicit Start/command echo/Stop; Fabric live catalog options and guided initialization reached EULA prompt without Prepare/Start; public config excluded provider/acquisition authority and runtime remained offline
+      - Isolated agent-browser — changing platform discarded name/heap/JVM input including a focused input with late change event; memory update persisted while exact Fabric identity remained unchanged; late async result/error and submission-recovery cases passed production-controller unit tests
+    notes:
+      - Acceptance found and fixed two actual UI bugs: late old-control change events could contaminate a newly keyed draft, now blocked by a captured generation event fence; uninitialized outer route hid upload import, now exposes the existing import dialog. Autofixer/check/build and make test rerun after fixes; bounded final review found no new blocking/high issue.
+      - Schema1/format2 retained. Automated business cases establish explicit root/upload adoption, invalid/old shape rejection without rewriting, immutable initialized identity, revision conflicts, no fallback from damaged local authority, and no implicit initialization/install/start on reads. No reset/cleanup/platform-switch API added.
+      - Browser root-file import and direct temporary-file no-write inspection were not completed because filesystem tool access to the temporary root was denied; no alternate file tool was used to bypass that denial. Root adoption/no-write evidence comes from automated Go cases, not a claimed browser run.
+      - Live upstream catalog lookup succeeded, but no real Minecraft artifact installation/startup, RCON live workflow, full loader matrix, or Windows runtime execution is claimed. EULA dialog navigation was verified without accepting terms in the browser.
+      - Browser required --no-sandbox in this environment. Only this run's browser session and three temporary Rootlet servers were closed; other existing sessions were untouched. No publication performed; prior mission/deferred tasks remain unchanged.

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { AlertTriangle, RefreshCw, Save, WandSparkles, X } from '@lucide/svelte';
   import {
-    acceptMinecraftEULA,
     getServerSettings,
     saveServerSettings,
     type ServerSettingsDocument
-  } from '#lib/api/rootlet.ts';
+  } from '#lib/providers/minecraft.ts';
+  import { invokeProviderAction } from '#lib/api/rootlet.ts';
   import type { QuickSetupAction } from '#lib/rootlet.ts';
 
   let {
@@ -126,7 +126,7 @@
     saving = true;
     error = '';
     try {
-      await acceptMinecraftEULA();
+      await invokeProviderAction('accept-eula');
       await finishSave();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to accept the Minecraft EULA';

@@ -1,4 +1,5 @@
-import type { Writable } from 'svelte/store';
+import { writable, type Writable } from 'svelte/store';
+import type { BootstrapConfirmation } from '#lib/api/rootlet.ts';
 
 export type ServerStatus = 'online' | 'offline' | 'preparing' | 'starting' | 'stopping';
 
@@ -57,7 +58,7 @@ export type SetupDefinition =
 export interface InstanceDefinition {
   name: string | null;
   kind: string;
-  minecraft?: { version: string; platform: string; platformVersion: string | null };
+  config: Record<string, unknown>;
   setup: SetupDefinition;
   process: ProcessDefinition;
 }
@@ -230,9 +231,24 @@ export interface ServerContext {
   refreshAll: () => Promise<void>;
   refreshInstance: () => Promise<void>;
   initializeInstance: () => Promise<void>;
+  confirmInitialization: (confirmation: BootstrapConfirmation) => void;
   prepareInstance: () => Promise<boolean>;
   serverAction: (action: 'start' | 'stop') => Promise<boolean>;
   sendCommand: (command: string) => Promise<boolean>;
 }
 
 export const serverContextKey = Symbol('rootlet-server');
+
+// Construct per layout instance: existing context consumers require Writable
+// stores, and no request/user state is shared through module-level singletons.
+export function createServerStores() {
+  return {
+    instance: writable<Instance>(fallbackInstance),
+    runtime: writable<Runtime>(fallbackRuntime),
+    logs: writable<string[]>([]),
+    loading: writable(true),
+    actionPending: writable(false),
+    settingsDirty: writable(false),
+    configurationVersion: writable(0)
+  };
+}
