@@ -83,11 +83,12 @@ type InitializationSummary struct {
 }
 
 type InstanceConfigurationStatus struct {
-	State       string                       `json:"state"`
-	Exists      bool                         `json:"exists"`
-	Revision    *string                      `json:"revision"`
-	Path        string                       `json:"path"`
-	Diagnostics []rootletinstance.Diagnostic `json:"diagnostics"`
+	IdentityLocked bool                         `json:"identityLocked"`
+	State          string                       `json:"state"`
+	Exists         bool                         `json:"exists"`
+	Revision       *string                      `json:"revision"`
+	Path           string                       `json:"path"`
+	Diagnostics    []rootletinstance.Diagnostic `json:"diagnostics"`
 }
 
 type instanceState struct {
@@ -144,6 +145,7 @@ func (m *Manager) instanceSnapshot(inspectManifest bool) InstanceSnapshot {
 			State: ConfigurationAbsent, Exists: state.configuration.Exists, Path: m.instanceStore.Path(), Diagnostics: []rootletinstance.Diagnostic{},
 		},
 	}
+	result.Configuration.IdentityLocked = state.document.Local.IdentityInUse()
 	if state.configuration.Revision != "" {
 		revision := state.configuration.Revision
 		result.Configuration.Revision = &revision

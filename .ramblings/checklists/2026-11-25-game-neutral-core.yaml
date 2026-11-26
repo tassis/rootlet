@@ -3,26 +3,36 @@ plan: .ramblings/plans/2026-11-25-game-neutral-core.md
 brief: .ramblings/briefs/2026-11-25-game-neutral-core.md
 status: completed
 active_task: null
-updated_at: '2026-11-25'
-next_action: 本計畫實作與可執行驗證已完成；保留列明的 browser-root／live provider／Windows 實測限制。不 commit／push，不恢復原 mission deferred 工作。
+updated_at: '2026-11-26'
+next_action: Task20 已完成並經使用者確認；本輪變更依指示提交。部署新版需重建並重啟實際 binary，既有格式／使用邊界限制不變。
 blockers: []
 decisions:
   format_cutover: confirmed_direct_unreleased_change_keep_toml_schema1_json_format2_no_legacy_migration
   local_document_shape: planned_common_config_core_local_provider_state_no_schema_bump
-  operational_edits_after_initialization: confirmed_name_memory_argv_and_runtime_parameters_editable_game_identity_platform_fixed
+  operational_edits_after_initialization: unused_identity_editable_locked_after_setup_attempt_or_external_execution_runtime_parameters_still_editable
   wizard_validation: confirmed_parameter_completeness_and_validity_only_no_step_order_or_history
-  source: explicit_user_decision_2026_11_25
+  source: explicit_user_decisions_2026_11_25_and_2026_11_26
+  identity_boundary_override_2026_11_26: editable_until_setup_attempt_or_first_external_execution
+  failed_setup_identity: remains_locked_retry_same_configuration
+  unsubmitted_or_unused_selection_changes: preserve_compatible_input_no_discard_prompt
+  game_and_deployment_independent: game_first_independent_methods_minecraft_managed_jar_script_generic_script_exec
+  minecraft_creation_methods_refinement: managed_jar_script_only_executable_retained_for_generic_and_underlying_runtime
+  creation_java_runtime: managed_auto_without_controls_jar_inline_selector_and_shared_library_existing_values_preserved
+  minimum_java_version_ui: no_manual_input_in_create_or_editor_preserve_existing_metadata_and_provider_requirements
 locked_requirements:
   - kind_selects_same_named_root_table
   - provider_owns_game_types_validation_defaults_and_catalog_rules
   - no_game_specific_endpoints_in_common_httpapi
   - frontend_owns_navigation_and_can_use_game_adapters
-  - platform_change_discards_entire_unsubmitted_instance_draft
-  - initialized_identity_cannot_change
+  - selection_changes_preserve_compatible_user_input_without_discard_prompt
+  - game_first_then_eligible_deployment_methods
+  - deployment_method_never_selects_game
+  - unused_initialized_identity_is_editable
+  - setup_attempt_or_first_external_execution_locks_identity
   - runtime_parameters_remain_editable
   - retain_current_toml_and_json_schema_versions
   - no_backend_wizard_step_state_or_order_validation
-  - no_reset_cleanup_migration_or_platform_switch_features
+  - no_reset_cleanup_migration_or_used_identity_switch_features
   - user_manages_file_deletion
   - new_tests_focus_on_business_rules_and_operational_safety
   - lifecycle_tests_are_game_neutral
@@ -30,6 +40,65 @@ locked_requirements:
   - cross_layer_game_cases_belong_to_integration
   - no_publication
 tasks:
+  - id: 20
+    title: 匯入參數帶入 Create Instance 再明確建立
+    status: completed
+    depends_on: [19]
+    evidence:
+      - make test passed; 32 frontend tests passed, four opt-in browser cases skipped by default, Svelte check zero errors/warnings, static SPA build and complete Go suite passed, npm audit zero vulnerabilities. git diff --check passed.
+      - go test -race ./internal/app ./internal/store/serverstate ./internal/provider/... ./internal/integration and go vet ./... passed.
+      - Svelte MCP documentation read; autofixer reports no issues/suggestions for InstanceOnboarding, InstanceManifestDialog, InstanceConfiguration, layout and Instance route. No generated source imports authored.
+      - go build -o /tmp/opencode/rootlet-import-review ./cmd/rootlet passed with updated static SPA embedded.
+      - ROOTLET_IMPORT_BINARY=/tmp/opencode/rootlet-import-review ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/import-browser.test.js — both real browser cases passed with none skipped. Runner owns new temporary roots, fixture files, dynamically bound loopback ports and process cleanup.
+      - Root browser case imports into populated Create, verifies Hook/argfile/heap values, cancels with no authority, reopens and edits name/heap/hook args/timeout, then explicitly creates. Upload case uses direct import URL without a competing initialization modal, rejects malformed pasted TOML, reads an actual uploaded file, preserves imported empty name/heap/args and exact version until user edits, then creates. Original declaration/upload bytes remain unchanged and no game process starts.
+      - Both import browser cases deliberately lose the successful Create HTTP response; recovery confirms matching persisted authority and completes guidance with exactly one bootstrap POST, without resubmission. Retained minimumVersion and Auto runtime verified; initialized roots reject another import preview.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:38363 ROOTLET_MANAGED_URL=http://127.0.0.1:33563 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — both existing full browser regressions passed. Covers ordinary creation defaults, prefilled server.jar, runtime library/error/retry/focus/selection preservation, responsive field geometry, stale describe fencing, existing draft edit and first-execution identity boundary.
+      - Backend tests cover read-only preview, invalid/missing/symlink sources, existing/damaged authority guards, private providerState rejection, full canonical Hook/argfile/stop/config retention, detached upload despite another root declaration, setup input verification deferred until Create, and no implicit setup/start. Semantic JSON comparison preserves all values while ignoring persisted RawMessage indentation.
+      - Backend root revision cases reject edited/deleted source before Create; store transaction cases reject root or Hook-input changes during adoption without creating authority. Imported managed drafts validate and create with an offline catalog and empty values preserved; declaration description issues zero additional catalog requests.
+    notes:
+      - POST /api/v1/onboarding/import only parses through existing packfile/provider codecs. Review carries canonical declaration fields, never private local/provider state. Reviewed root/upload draft submits use the same codec/envelope/runtime validators and adoption input verification; root expected revision is checked under existing store-to-manifest locking before adoption and before save.
+      - DeclarationWizard lets Minecraft supply editing fields without a live recommendation catalog. Ordinary guided creation still uses its catalog requirements. Canonical omitted-stop defaults become explicit in the draft, so no wire provenance token, server session or backend wizard order was added.
+      - Review-before-Create is the UI flow, not a backend navigation prerequisite. Existing explicit raw root/upload first-time bootstrap remains supported; all existing/damaged authority guards remain in force and no reimport/reset/cleanup or source rewrite API was introduced.
+      - All imported browser runners closed their owned sessions and awaited their Rootlet process exits. Both additional regression Rootlet servers were verified offline/PID0 before shutdown. Existing servers and other sessions were untouched. No real Java download/install, Minecraft install/start, EULA acceptance, Windows execution, user-root modification, commit/publication or history rewrite claimed.
+  - id: 19
+    title: 新建 JAR 預填 server.jar
+    status: completed
+    depends_on: [18]
+    evidence:
+      - New external JAR drafts initialize process.java.jar to server.jar. Defaults apply only at construction, not by overwriting loaded definitions or on validation refresh.
+      - Added business case verifies initial value and preservation of custom and deliberately empty targets across platform changes and remembered method changes; updated the prior transition expectation for the user-requested default and added an opt-in browser value assertion.
+      - npm test passed31 with two opt-in browser cases skipped; npm run check zero errors/warnings, npm run build static SPA and git diff --check passed.
+    notes:
+      - Supersedes Task18 placeholder-only decision. No Svelte component, backend, filesystem content or execution policy changes; no new browser run, commit or service restart claimed. A default path is not evidence that the JAR file exists.
+  - id: 18
+    title: 伺服器 JAR 欄位改名
+    status: completed
+    depends_on: [17]
+    evidence:
+      - InstanceOnboarding label changed from JAR path to Server JAR, matching the existing editor; server.jar is a placeholder only. Matching browser wait/fill locators updated. Actual draft values, path validation and runtime selection remain unchanged.
+      - Changed Svelte MCP autofixer reports no issues/suggestions. npm test passed30 with two opt-in browser cases skipped; npm run check zero errors/warnings; npm run build static SPA and git diff --check passed.
+    notes:
+      - Pure frontend copy change; no new browser execution, backend change, commit, service restart or user-root modification. Previous browser evidence is not reused as a new run.
+  - id: 17
+    title: Managed 自動 Java／JAR runtime 選單與共用管理視窗／移除最低版本輸入
+    status: completed
+    depends_on: [16]
+    evidence:
+      - make test passed on the final source; 30 frontend tests passed, two opt-in browser cases skipped by default, Svelte check zero errors/warnings, static SPA build and complete Go suite passed, npm audit zero vulnerabilities. git diff --check passed.
+      - Svelte MCP documentation read; autofixer clean for JavaRuntimeLibrary.svelte, InstanceOnboarding.svelte, InstanceConfiguration.svelte and Settings page. InstanceConfiguration autofixer rerun after removing the minimum-version field, obsolete validation and readonly wiring.
+      - go build -o /tmp/opencode/rootlet-task17-no-minimum ./cmd/rootlet passed with updated static SPA embedded.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:45087 ROOTLET_MANAGED_URL=http://127.0.0.1:33317 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — both browser cases passed with none skipped on separate uninitialized temporary roots.
+      - Managed creation exposes no Java version/runtime control or manager button and makes no inventory HTTP request; actual creation persists Auto. JAR has runtime selector in the former major field position with its management button to the right even at390px; creating persists the explicit selected runtime, without fabricating minimumVersion.
+      - Real local inventory scanning and child modal open/Escape preserve the mounted onboarding draft, unfinished quoted JVM input, other fields and focus. Desktop/narrow field geometry, independent game/method choices and stale describe response protection still pass.
+      - Explicit browser transport fixtures exercise inventory/catalog failure and retry, pending installation with disabled close/Escape protection, install failure/retry and post-install inventory publication. New options do not automatically replace Auto; user selection survives JAR-to-Managed-to-JAR while new Managed uses Auto. These fixtures do not establish a real Java download or installation.
+      - JAR and Managed ordinary editors contain no minimum-Java-version input while runtime selection remains available. Actual heap saves preserve an absent hint as null; a real CAS-seeded existing minimumVersion17 survives ordinary-editor heap saves, guided platform saves and an explicit runtime change to Auto. Missing saved runtime IDs remain displayed and preserved until explicitly changed.
+      - Settings uses the same runtime library, restores focus on close, retains unsaved directory input and saves that directory through the real revision-guarded settings API. Held old Settings GET completed after navigation cannot clear a new Instance editor's shared dirty guard; navigation remains blocked and its unsaved text remains intact.
+      - Existing main browser case still passes actual create/edit/generic Start/Stop identity boundary and rejection of used-target edits. All ten temporary Task17 Rootlet servers were verified offline with no owned server process before shutdown; listener checks confirm all ten ports closed and browser cases closed their own sessions.
+    notes:
+      - Runtime inventory/catalog/install dialog is a shared component with typed callbacks and disposal guards; settings directory ownership stays in Settings. Inventory publication updates lookup state without rebuilding or editing the Instance draft. Settings load/save uses disposal plus request identity, and post-save readiness failure does not undo successful persistence.
+      - User approved removing the editor's manual minimum-version input as well as creation input. Portable/backend minimumVersion data, provider-derived Java requirements and backend validation are retained unchanged; no migration, schema change or silent data clearing.
+      - Initial browser harness retries corrected a number-input semantic locator and an attempted background-link lookup while a native modal made it inert. Final assertions use the actual control/navigation path rather than weakening business expectations; both final browser cases passed.
+      - No commit/publication/history rewrite, real Java download/install/execution, real Minecraft install/start, EULA acceptance, Windows execution or user-root modification claimed. Existing servers and other browser sessions were untouched.
   - id: 1
     title: 核對已定契約並記錄基線
     status: completed
@@ -120,7 +189,7 @@ tasks:
       - Draft tests cover complete identity reset, all async read/error channels fenced, same-platform stale validation, frozen submission, lost-response authority recovery without retry, unresolved outcome and single-flight monotonic confirmation.
     notes:
       - Replaced frontend compatibility catalog and TOML builder with provider describe options/diagnostics and structured guided bootstrap; removed obsolete catalog/builder source and duplicate tests.
-      - Platform/kind/method reset replaces whole draft and generation-keyed controls, including uncommitted DOM values. Existing initialized identity routes to runtime settings rather than offering reset/platform switching.
+      - Explicit kind/already-selected platform switches replace the full draft and generation-keyed controls. Task 10 corrects the initial cutover's over-broad method/first-platform reset; those ordinary choices now retain user input. Existing initialized identity routes to runtime settings rather than offering reset/platform switching.
       - Root/upload adoption also freezes submission and recovers authority after response loss; upload file reads ignore late success/error. Confirmation updates layout authority epoch so older reads cannot undo adoption.
       - Unknown readiness is separate from an empty authoritative list; post-initialization EULA/RCON/preparation guidance waits for successful readiness refresh.
       - Preliminary isolated browser run completed generic guided adoption, explicit Start, command echo and Stop. Final browser matrix and latest generation-keyed reset verification remain Task 9.
@@ -157,3 +226,119 @@ tasks:
       - Browser root-file import and direct temporary-file no-write inspection were not completed because filesystem tool access to the temporary root was denied; no alternate file tool was used to bypass that denial. Root adoption/no-write evidence comes from automated Go cases, not a claimed browser run.
       - Live upstream catalog lookup succeeded, but no real Minecraft artifact installation/startup, RCON live workflow, full loader matrix, or Windows runtime execution is claimed. EULA dialog navigation was verified without accepting terms in the browser.
       - Browser required --no-sandbox in this environment. Only this run's browser session and three temporary Rootlet servers were closed; other existing sessions were untouched. No publication performed; prior mission/deferred tasks remain unchanged.
+  - id: 10
+    title: 修正 setup dropdown 重繪與文字輸入遺失回歸
+    status: completed
+    depends_on: [9]
+    evidence:
+      - Baseline browser reproduction on c847494 — editing Name disconnected the original Platform select while describe was pending; changing Managed to Existing JAR cleared the typed name.
+      - npm test — 26 tests passed; the optional browser case is skipped by default, not counted as passed by make test. npm run check/build passed, Svelte autofixer reported no issues/suggestions.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:19104 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — passed with a real compiled SPA and backend, not a mocked component or bootstrap.
+      - Browser regression retained name/heaps/raw quoted argv through same-kind method choice, first platform choice and runtime selection; partial quotes disabled submission without losing spelling. Original input/dropdown nodes and typing focus stayed mounted during held describe requests; the dialog did not close.
+      - Browser regression released valid latest validation before an invalid older heap validation, awaited both semantically distinct responses and rendering, then confirmed the old response did not disable the current draft. Actual bootstrap persisted exact name, heaps, target and argv; runtime remained offline.
+      - Separate live managed browser flow — filled name/heaps/JVM text before selecting vanilla and game version 1.21.1, retained the same Name node and values, canceled an already-selected platform change without losing text, then actually initialized to EULA prompt with correct persisted values and offline runtime.
+      - make test, go test ./... -count=1 and git diff --check — passed after application changes. Final browser-test strengthening and npm test passed afterward without further application changes.
+    notes:
+      - User reported that the refactored setup UI changed interaction logic, redraws on dropdown selection and clears text inputs, preventing normal initialization. Reopened on this evidence; prior narrow browser checks did not establish complete usability.
+      - Preserve new backend contracts and prior launch-method presentation; no commit/publication or history rewriting requested for this fix.
+      - Restore launch-method cards. Same-workload method changes retain compatible common input; first platform selection is an edit, not an identity switch. A genuine kind/already-selected platform change requires confirmation before discarding the draft.
+      - Keep description presentation while marking it non-current immediately on edit/retry/failure. Only current validation can enable submit; independent inventory scans no longer disappear on ordinary text input. Inputs update on input rather than late blur; argv keeps raw in-progress text instead of formatting each keystroke. Debounced describe does not remount form controls, and dialog setup is untracked.
+      - Durable CLI browser regression is opt-in, uses an explicitly supplied local uninitialized throwaway root, adds no npm dependency, and must not be run against an operator's real root. This guard verifies absence of local authority, not arbitrary filesystem emptiness.
+      - No real Minecraft installation/start, EULA acceptance or Windows runtime execution claimed. Closed only this run's browser sessions and four temporary Rootlet servers; no commit/publication or modification to c847494 performed.
+  - id: 11
+    title: setup／首次執行邊界與 setup 前重新設定
+    status: completed
+    depends_on: [10]
+    evidence:
+      - go test ./... -count=1 — passed
+      - go test -race ./internal/store/serverstate ./internal/serverconfig ./internal/lifecycle ./internal/process ./internal/app — passed
+      - Business cases prove unused registered kind changes and revision rejection, external no-op preparation stays editable, actual first process execution persists lock, failed side-effecting Hook retains lock while name edits work, definite pre-exec failure restores editability, ordinary writes cannot clear lock and stale rollback cannot erase newer state.
+    notes:
+      - Added server-owned identityLocked authority and read-only public policy flag. Unused replacement reuses codec/adoption input verification under revision+store lock; ordinary Save remains strict and cannot unlock.
+      - Managed/Hook seal before operation; launch reservation seals before the child can execute and has a private exact-snapshot CAS rollback only for definite non-execution. Windows pre-resume attachment errors report non-execution; resume/unknown failures remain conservative.
+      - PUT instance/draft validates the same structured input as guided bootstrap and updates an existing unused revision, not re-bootstrap. Changed identity through common config API also revalidates provider wizard; private state remains server-owned.
+      - Supported contract remains one Rootlet process per root; no multi-process coordination feature added. Local format2 gains required identityLocked field without migration/repair fallback. Frontend pairing and complete browser evidence follow Tasks 12–13.
+  - id: 12
+    title: 選擇不清空且可編輯已建立未 setup 的實例
+    status: completed
+    depends_on: [11]
+    evidence:
+      - npm test — 28 passed with opt-in browser case skipped by default; npm run check/build passed, changed Svelte autofixers clean.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:19107 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — passed against real embedded binary/backend.
+      - Browser proves empty Script/Executable/Managed choices and typed platform changes cause zero discard prompts; preserves common input; creates JAR instance, reloads saved unused config, changes vanilla to fabric and saves, reloads again and changes workload to executable cat, saves, starts/stops, then observes durable identityLocked and draft API409.
+    notes:
+      - Removed selection reset/discard and keyed DOM rebuild. Generation only rejects obsolete reads; compatible target/config/argv are preserved and inactive provider data is not submitted to another kind. Browser expansion caught and fixed JAR target loss during same-method platform changes; regression assertion retained.
+      - Saved unused forms load authoritative values and revision and use PUT instance/draft. Create/update recovery compares explicit submitted parameters; unrelated saved authority preserves the unsaved form and offers explicit reload. Header distinguishes create/edit from running setup.
+      - Identity editing availability comes from read-only backend identityLocked, not exists/deployment.ready/touched. Used instances retain normal runtime editor access.
+  - id: 13
+    title: 新鎖定契約整體驗證與文件同步
+    status: completed
+    depends_on: [12]
+    evidence:
+      - make test — passed; 28 frontend tests passed, optional browser case skipped by default; Svelte check/build and complete Go suite passed, npm audit zero vulnerabilities.
+      - go test -race ./internal/lifecycle ./internal/process ./internal/serverconfig ./internal/store/serverstate ./internal/provider/minecraft/... ./internal/integration ./internal/app ./internal/httpapi — passed; go vet ./... and git diff --check passed.
+      - go build -o /tmp/opencode/rootlet-setup-boundary-final ./cmd/rootlet — passed. Windows amd64 app/lifecycle/serverstate test binaries cross-compiled successfully; not executed.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:19108 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — passed against final embedded binary/backend, including post-Start ordinary-config target409 and read-only target in the runtime editor.
+      - Added missing-execution-history safety case; final go test -race ./internal/store/serverstate ./internal/app ./internal/integration passed afterward, with no further application changes.
+      - Core go list -deps audit passed; no concrete game dependency introduced into neutral core packages.
+    notes:
+      - Latest brief/plan/README explicitly replace earlier create-lock/discard policy. The new durable identityLocked marker is required in development format2; missing history is diagnosed without rewriting bytes, fallback, migration or an unsafe editable default. No user server/world files were modified or removed.
+      - Used identity protects declared kind/config/setup/family/targets. Names, memory, JVM/application argv, runtime selection and stop parameters remain editable by a trusted local operator; this is not an execution sandbox or multi-Rootlet-per-root coordination feature.
+      - Both backend and frontend bounded reviews found no remaining high issue in the implemented supported state/target/CAS/recovery transitions. Guided create and update recovery require matching explicit submitted parameters; unrelated authority cannot silently discard an unsaved draft.
+      - Linux browser covered create→saved platform edit→saved workload edit→real generic process Start/Stop→durable lock. Hook failure/definite pre-exec failure/private-state forgery/stale rollback were verified through Go business cases. No real Minecraft installer/start, EULA acceptance, RCON live workflow or Windows execution claimed.
+      - Closed this run's four temporary Rootlet servers; CLI browser sessions closed themselves. No commit, push, history rewrite, user-root cleanup or resumption of the paused/deferred product mission.
+  - id: 14
+    title: 遊戲先選且部署方式不反向切換遊戲
+    status: completed
+    depends_on: [13]
+    evidence:
+      - make test — passed; 29 frontend tests passed, optional browser case skipped by default; Svelte check/build and complete Go suite passed. Changed Svelte autofixer clean.
+      - go test -race ./internal/provider/minecraft/... ./internal/app ./internal/integration and go vet ./... — passed. Windows amd64 app test binary cross-compiled, not executed.
+      - go build -o /tmp/opencode/rootlet-game-method-final ./cmd/rootlet — passed with current static SPA embedded.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:19111 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — passed against final binary/backend.
+      - Browser verifies initially unselected Game, two disabled basic deployment methods before game selection, generic two methods, Minecraft four methods, all method switches retain the Game value, corresponding Java/script/exec fields, and preserved common/Java input across non-Java choices.
+      - Browser persisted and reloaded Minecraft JAR, platform edit, Minecraft Executable with local.java null, and Minecraft Script with its path; only explicit Game selection changed kind to generic. Generic process Start/Stop still enforced post-use identity and target locking.
+      - Provider/app offline business cases cover external JAR/script/exec under Minecraft, no catalog/install request for external modes, no direct Java fields for non-Java modes, managed non-Java rejection, EULA enforcement and actual temporary script/exec launch while kind remains Minecraft. Denied pre-execution license checks leave identity editable.
+    notes:
+      - User explicitly rejected deployment-method-driven game selection. Preserve game choice through all method changes; default script/exec, Minecraft adds managed/JAR. This supersedes the earlier inference used by method cards.
+      - Removed reverse kind inference, forced Minecraft/Managed default and runtime-only generic-java from new Game choices. No describe request is sent until a game is chosen. Java values are remembered when switching through non-Java forms; no arbitrary catalog/default selection truth moved into frontend.
+      - Minecraft provider still owns game config, license and console semantics for external wrappers; only managed preparation requires direct Java. Existing external JAR Java selection remains supported. No lifecycle-specific Minecraft branch added.
+      - The temporary cat fixture explicitly chooses Kill because it does not implement a Minecraft stdin stop protocol; no product stop-policy rule was weakened to make the browser test pass. All temporary processes were verified offline before closing this run's three temporary Rootlet servers.
+      - README/brief/plan reflect game-first independent deployment. No commit, push, history rewrite, real Minecraft installation/start, browser EULA acceptance, Windows execution or user-root file modification claimed.
+  - id: 15
+    title: 驗證訊息可見性與 Managed 建議預設值
+    status: completed
+    depends_on: [14]
+    evidence:
+      - make test — passed; 30 frontend tests passed, two opt-in browser cases skipped by default. Svelte check/build and complete Go suites passed, npm audit zero vulnerabilities.
+      - go test -race ./internal/provider/minecraft/... ./internal/app ./internal/integration, go vet ./... and git diff --check — passed. Changed Svelte autofixer reports no issues/suggestions.
+      - go build -o /tmp/opencode/rootlet-create-ux-final ./cmd/rootlet — passed with current static SPA embedded.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:19114 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — main browser case passed; verifies validation above scrolling body, Script error before args/stop, Review issue focuses Unix input, approved Minecraft3/Generic2 method set, preserved input, actual creation/edit/start/stop boundary.
+      - ROOTLET_MANAGED_URL=http://127.0.0.1:39771 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — Managed browser case passed; default name/Vanilla/available version/1G/4G/nogui/Auto reach ready with no required manual input. Explicit name/args clears survive revalidation; custom name and empty args persist without implicit setup/start.
+      - Managed browser case also verifies scoped Fabric loader clear, new NeoForge recommendation and retained Fabric clear on return. Provider/frontend tests verify only available catalog suggestions, no invented unavailable version, no mutation by Describe, bounded suggestion keys, no override of pinned/touched inputs or cleared shared argv.
+    notes:
+      - User accepted Minecraft normal creation options Managed/JAR/Script only; Generic keeps Script/Executable. Underlying external exec and existing declarations are retained, not rewritten by hiding a card.
+      - Validation summary is a separate fixed grid row, not a sticky overlay on controls. Browser testing caught overlay interference; the fixed-row layout and body min-height0 remove it. Detailed messages and aria-invalid/describedby are attached near the relevant controls/groups; raw process path is not a giant footer-only error heading.
+      - Managed defaults are provider-owned. Only new unsaved untouched blanks auto-fill; existing saved profiles skip it. Automatic versions/loaders can be recomputed after explicit dependency changes, while explicit selected/cleared values are pinned and loader provenance is game/platform scoped. Missing maintained Forge loader choices remain manual rather than fabricated.
+      - A pre-existing server occupied port19115; the uninitialized-root guard refused before browser mutation. Verification was rerouted to an available port; that server and other existing sessions were untouched.
+      - All four temporary Rootlet servers from this run were verified offline with no owned process, then closed; browser cases closed their own sessions. No commit/publication/history rewrite or user-root file modification. No real Minecraft install/start, browser EULA acceptance or Windows execution claimed.
+  - id: 16
+    title: 緊湊部署按鈕與穩定欄位幾何／精簡建立選項
+    status: completed
+    depends_on: [15]
+    evidence:
+      - Changed InstanceOnboarding.svelte passed Svelte MCP autofixer with no issues/suggestions; npm run check reported zero errors/warnings; npm run build produced the static SPA successfully.
+      - make test — passed on the final application source; 30 frontend tests passed, two opt-in browser cases skipped by default, complete Go suite passed, npm audit zero vulnerabilities. git diff --check passed.
+      - go build -o /tmp/opencode/rootlet-task16-final ./cmd/rootlet — passed with the updated static SPA embedded.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:32971 ROOTLET_MANAGED_URL=http://127.0.0.1:43741 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js — both real-browser cases passed, none skipped, against two separate uninitialized temporary roots.
+      - Desktop 1280x900 and narrow 390x844 DOM checks verify all three Minecraft method buttons on one row, height at most40px, first launch input visible without scrolling, and no horizontal body overflow.
+      - Both viewports compare every rendered control width/height and content-relative coordinates plus fixed-summary geometry across Script group errors, malformed argument errors and Java heap errors. Valid/invalid transitions stay within1px and preserve typing focus; no adjacent input stretching.
+      - Create has no Runtime selector and performs no Java inventory HTTP request; JAR and Managed creation persist local.java.runtime as auto. The removed provider-suggested-arguments button is absent while initial Managed nogui and intentional argument edits/clears remain protected.
+      - Real revision-guarded configuration API seeds a syntactically valid unavailable runtime ID; Edit displays and preserves it through an unrelated platform save and reopen, then an explicit Auto selection saves and reopens correctly. No actual Java runtime is available on this host and no Java execution is claimed.
+      - Existing browser coverage still passes input preservation, stale validation response fencing, create/edit/setup boundary, generic Start/Stop lock and forbidden used-target mutation.
+    notes:
+      - Fixed38px controls, align-start fields and reserved scrollable feedback slots prevent validation reflow. Group diagnostics share the adjacent field slot rather than inserting extra grid rows; Review issue resolves the error's adjacent control before a prefix fallback.
+      - Compact method buttons expose aria-pressed and retain descriptive accessible names; the selected method has shared help. The validation summary reserves height/action width and stays outside the scrolling form, with complete long messages scrollable rather than truncated.
+      - User runtime decision applies to creation only; saved drafts keep their selection and the existing post-creation runtime editor/inventory remains available. Provider APIs, initial defaults and backend identity/setup contracts are unchanged by this task.
+      - All four temporary Rootlet servers from this task were verified offline without owned server processes before shutdown; listener checks confirm ports34059/38551/32971/43741 closed. Browser cases closed their own sessions. Existing servers/sessions were untouched.
+      - No commit/publication/history rewrite, real Minecraft installation/start, EULA acceptance, Windows execution or user-root file modification. README and plan reflect the new creation/runtime and layout behavior.

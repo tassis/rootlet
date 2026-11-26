@@ -31,6 +31,7 @@ type instanceConfigurationOutput struct {
 // The HTTP view cannot serialize private acquisition or provider authority,
 // even if a future LocalState field is added without updating the sanitizer.
 type configurationView struct {
+	IdentityLocked    bool                         `json:"identityLocked"`
 	State             string                       `json:"state"`
 	Exists            bool                         `json:"exists"`
 	Definition        *rootletinstance.Definition  `json:"definition"`
@@ -51,7 +52,7 @@ type runtimeView struct {
 }
 
 func configurationResponse(snapshot minecraft.ConfigurationSnapshot) configurationView {
-	view := configurationView{State: snapshot.State, Exists: snapshot.Exists, Definition: snapshot.Definition, Revision: snapshot.Revision, ConfigurationPath: snapshot.ConfigurationPath, Diagnostics: snapshot.Diagnostics}
+	view := configurationView{IdentityLocked: snapshot.IdentityLocked, State: snapshot.State, Exists: snapshot.Exists, Definition: snapshot.Definition, Revision: snapshot.Revision, ConfigurationPath: snapshot.ConfigurationPath, Diagnostics: snapshot.Diagnostics}
 	if snapshot.Local != nil {
 		view.Local = &runtimeView{Java: snapshot.Local.Java}
 		view.Local.Setup.Mode = snapshot.Local.Setup.Mode
@@ -73,10 +74,27 @@ type instanceConfigurationInput struct {
 
 type instanceBootstrapInput struct {
 	Body struct {
-		Source      instanceconfig.BootstrapSource `json:"source,omitempty" enum:"root,upload,guided"`
-		Content     string                         `json:"content,omitempty"`
-		JavaRuntime string                         `json:"javaRuntime,omitempty"`
-		Draft       json.RawMessage                `json:"draft,omitempty"`
+		Source           instanceconfig.BootstrapSource `json:"source,omitempty" enum:"root,upload,guided"`
+		Content          string                         `json:"content,omitempty"`
+		JavaRuntime      string                         `json:"javaRuntime,omitempty"`
+		Draft            json.RawMessage                `json:"draft,omitempty"`
+		ManifestRevision *string                        `json:"manifestRevision,omitempty" minLength:"64" maxLength:"64"`
+	}
+}
+
+type instanceImportInput struct {
+	Body struct {
+		Source  instanceconfig.BootstrapSource `json:"source" enum:"root,upload"`
+		Content string                         `json:"content,omitempty"`
+	}
+}
+
+type instanceImportOutput struct{ Body instanceconfig.ImportPreview }
+
+type instanceDraftInput struct {
+	Body struct {
+		Revision string          `json:"revision" minLength:"64" maxLength:"64"`
+		Draft    json.RawMessage `json:"draft"`
 	}
 }
 
@@ -133,8 +151,12 @@ func registerInstanceRoutes(api huma.API, manager *minecraft.Manager, dependenci
 		return &instanceConfigurationOutput{Body: configurationResponse(visible)}, nil
 	})
 	huma.Put(api, "/api/v1/instance/configuration", func(ctx context.Context, input *instanceConfigurationInput) (*instanceConfigurationOutput, error) {
-		update, err := runtimeUpdate(manager, input.Body, dependencies)
+		update, err := runtimeUpdate(ctx, manager, input.Body, dependencies)
 		if err != nil {
+			var status huma.StatusError
+			if errors.As(err, &status) {
+				return nil, status
+			}
 			return nil, instanceConfigurationAPIError(err, "save instance configuration")
 		}
 		configuration, err := manager.UpdateConfiguration(update)
@@ -147,12 +169,28 @@ func registerInstanceRoutes(api huma.API, manager *minecraft.Manager, dependenci
 		}
 		return &instanceConfigurationOutput{Body: configurationResponse(visible)}, nil
 	})
+	huma.Post(api, "/api/v1/onboarding/import", func(ctx context.Context, input *instanceImportInput) (*instanceImportOutput, error) {
+		if (input.Body.Source == instanceconfig.BootstrapSourceUpload && strings.TrimSpace(input.Body.Content) == "") || (input.Body.Source == instanceconfig.BootstrapSourceRoot && input.Body.Content != "") {
+			return nil, huma.Error400BadRequest("Provide uploaded content or select the root declaration, not both.")
+		}
+		preview, err := dependencies.Configuration.PreviewImport(instanceconfig.BootstrapRequest{Source: input.Body.Source, Content: input.Body.Content})
+		if err != nil {
+			if errors.Is(err, instanceconfig.ErrManifestNotFound) {
+				return nil, huma.Error400BadRequest("No instance.toml exists in the root.")
+			}
+			return nil, instanceMutationAPIError(err, "read imported declaration")
+		}
+		return &instanceImportOutput{Body: preview}, nil
+	})
 	huma.Post(api, "/api/v1/instance/bootstrap", func(ctx context.Context, input *instanceBootstrapInput) (*instanceBootstrapOutput, error) {
 		source := input.Body.Source
 		if source == "" {
 			source = instanceconfig.BootstrapSourceUpload
 		}
 		request := instanceconfig.BootstrapRequest{Source: source, Content: input.Body.Content, JavaRuntime: input.Body.JavaRuntime}
+		if input.Body.ManifestRevision != nil && (source != instanceconfig.BootstrapSourceRoot || len(input.Body.Draft) == 0) {
+			return nil, huma.Error400BadRequest("A manifest revision belongs only to a reviewed root import.")
+		}
 		if source == instanceconfig.BootstrapSourceGuided {
 			if input.Body.Content != "" || input.Body.JavaRuntime != "" {
 				return nil, huma.Error400BadRequest("Guided initialization accepts draft parameters only.")
@@ -166,44 +204,34 @@ func registerInstanceRoutes(api huma.API, manager *minecraft.Manager, dependenci
 			if err := json.Unmarshal(input.Body.Draft, &draft); err != nil {
 				return nil, huma.Error400BadRequest("The guided initialization draft is invalid.")
 			}
-			wizard, ok := dependencies.Wizards(draft.Kind)
-			if !ok || wizard == nil {
-				return nil, huma.Error400BadRequest("The selected provider is not supported.")
-			}
-			description, err := wizard.Describe(ctx, draft)
+			definition, err := guidedDefinition(ctx, draft, dependencies)
 			if err != nil {
-				return nil, problemAPIError(err, "Onboarding parameters could not be validated.")
+				return nil, err
 			}
-			if !description.CanSubmit {
-				if description.Catalog != nil && description.Catalog.State == provider.CatalogUnavailable {
-					return nil, huma.Error503ServiceUnavailable("A required catalog is unavailable. Retry initialization.")
-				}
-				return nil, huma.Error400BadRequest("Onboarding parameters are incomplete or invalid.")
-			}
-			codec, ok := dependencies.Codecs(draft.Kind)
-			if !ok || codec == nil {
-				return nil, huma.Error400BadRequest("The selected provider is not supported.")
-			}
-			value, err := draft.DefinitionInput()
-			if err != nil {
-				return nil, problemAPIError(err, "The guided initialization draft is invalid.")
-			}
-			normalized, diagnostics := codec.Normalize(value)
-			diagnostics = append(diagnostics, draft.CommonDiagnostics(normalized)...)
-			diagnostics = append(diagnostics, provider.RuntimeDiagnostics(draft)...)
-			for _, diagnostic := range diagnostics {
-				if diagnostic.IsError() {
-					return nil, huma.Error400BadRequest("Onboarding parameters are incomplete or invalid.")
-				}
-			}
-			definition := normalized.Definition()
 			request.Definition, request.JavaRuntime = &definition, draft.RuntimeID
 		} else if source != instanceconfig.BootstrapSourceRoot && source != instanceconfig.BootstrapSourceUpload {
 			return nil, huma.Error400BadRequest("source must be root, upload or guided")
 		} else if len(input.Body.Draft) > 0 {
-			return nil, huma.Error400BadRequest("Draft parameters require guided initialization.")
+			if input.Body.Content != "" || input.Body.JavaRuntime != "" {
+				return nil, huma.Error400BadRequest("Reviewed imports accept draft parameters only.")
+			}
+			if source == instanceconfig.BootstrapSourceRoot && input.Body.ManifestRevision == nil {
+				return nil, huma.Error400BadRequest("Review the root declaration before creating the Instance.")
+			}
+			var draft provider.OnboardingDraft
+			if err := json.Unmarshal(input.Body.Draft, &draft); err != nil {
+				return nil, huma.Error400BadRequest("The imported draft is invalid.")
+			}
+			definition, err := declarationDefinition(draft, dependencies)
+			if err != nil {
+				return nil, err
+			}
+			request.Source, request.Content, request.Definition, request.JavaRuntime = instanceconfig.BootstrapSourceGuided, "", &definition, draft.RuntimeID
+			if input.Body.ManifestRevision != nil {
+				request.ManifestRevision = *input.Body.ManifestRevision
+			}
 		}
-		if source == instanceconfig.BootstrapSourceUpload && strings.TrimSpace(input.Body.Content) == "" {
+		if source == instanceconfig.BootstrapSourceUpload && len(input.Body.Draft) == 0 && strings.TrimSpace(input.Body.Content) == "" {
 			return nil, huma.Error400BadRequest("content is required for an uploaded declaration")
 		}
 		result, err := manager.BootstrapInstance(request)
@@ -217,6 +245,46 @@ func registerInstanceRoutes(api huma.API, manager *minecraft.Manager, dependenci
 		output := &instanceBootstrapOutput{}
 		output.Body.Configuration = configurationResponse(result.Configuration)
 		output.Body.Readiness = sanitizedInstance(minecraft.InstanceSnapshot{Readiness: result.Readiness}).Readiness
+		return output, nil
+	})
+	huma.Put(api, "/api/v1/instance/draft", func(ctx context.Context, input *instanceDraftInput) (*instanceBootstrapOutput, error) {
+		current, err := manager.Configuration()
+		if err != nil {
+			return nil, instanceReadAPIError(err, "read instance draft")
+		}
+		if !current.Exists || current.Definition == nil {
+			return nil, huma.Error409Conflict("The instance is not initialized.")
+		}
+		if current.IdentityLocked {
+			return nil, huma.Error409Conflict("Setup or execution has started. Instance identity is fixed.")
+		}
+		var draft provider.OnboardingDraft
+		if err := json.Unmarshal(input.Body.Draft, &draft); err != nil {
+			return nil, huma.Error400BadRequest("The instance draft is invalid.")
+		}
+		definition, err := guidedDefinition(ctx, draft, dependencies)
+		if err != nil {
+			return nil, err
+		}
+		local := minecraft.RuntimeConfiguration{}
+		if definition.Process.Family == rootletinstance.FamilyJava {
+			runtime := draft.RuntimeID
+			if runtime == "" {
+				runtime = "auto"
+			}
+			local.Java = &rootletinstance.JavaLocalState{Runtime: runtime}
+		}
+		updated, err := manager.UpdateConfiguration(minecraft.ConfigurationUpdate{ExpectedExists: true, Revision: &input.Body.Revision, Definition: definition, Local: local})
+		if err != nil {
+			return nil, instanceConfigurationAPIError(err, "save instance draft")
+		}
+		visible, err := publicConfiguration(updated, dependencies.Services)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("The saved configuration could not be projected safely.")
+		}
+		output := &instanceBootstrapOutput{}
+		output.Body.Configuration = configurationResponse(visible)
+		output.Body.Readiness = sanitizedInstance(manager.Instance()).Readiness
 		return output, nil
 	})
 	huma.Get(api, "/api/v1/instance/export", func(ctx context.Context, input *struct{}) (*instanceExportOutput, error) {
@@ -341,6 +409,11 @@ func configureLifecycleOpenAPI(document *huma.OpenAPI) {
 		bootstrapSchema = schemas[strings.TrimPrefix(bootstrapSchema.Ref, "#/components/schemas/")]
 	}
 	bootstrapSchema.Properties["draft"] = draft
+	updateSchema := document.Paths["/api/v1/instance/draft"].Put.RequestBody.Content["application/json"].Schema
+	if updateSchema.Ref != "" {
+		updateSchema = schemas[strings.TrimPrefix(updateSchema.Ref, "#/components/schemas/")]
+	}
+	updateSchema.Properties["draft"] = draft
 }
 
 func schemaReference(name string) *huma.Schema {
@@ -554,7 +627,7 @@ func instanceConfigurationAPIError(err error, action string) error {
 		return huma.Error409Conflict("Instance configuration changed. Refresh it and retry the update.")
 	}
 	if errors.Is(err, rootletinstance.ErrIdentityImmutable) {
-		return huma.Error409Conflict("Instance identity is fixed after initialization.")
+		return huma.Error409Conflict("Instance identity is fixed after setup or execution starts.")
 	}
 	var invalid *instanceconfig.InvalidDocumentError
 	if errors.As(err, &invalid) {
@@ -601,7 +674,7 @@ func instanceMutationAPIError(err error, action string) error {
 		return huma.Error409Conflict("The instance is already initialized.")
 	}
 	if errors.Is(err, rootletinstance.ErrIdentityImmutable) {
-		return huma.Error409Conflict("Instance identity is fixed after initialization.")
+		return huma.Error409Conflict("Instance identity is fixed after setup or execution starts.")
 	}
 	if errors.Is(err, instanceconfig.ErrInvalidManifest) || errors.Is(err, instanceconfig.ErrExportConfirmation) {
 		return huma.Error400BadRequest("The instance operation request is invalid or missing confirmation.")

@@ -224,7 +224,7 @@ func (s *Store) Save(document Document, expected State) (State, error) {
 	return s.saveLocked(document, expected)
 }
 
-func (s *Store) saveLocked(document Document, expected State) (State, error) {
+func (s *Store) saveLocked(document Document, expected State, replaceUnused ...bool) (State, error) {
 	if err := validateExpectedState(expected, s.path); err != nil {
 		return State{}, err
 	}
@@ -257,21 +257,34 @@ func (s *Store) saveLocked(document Document, expected State) (State, error) {
 		if err != nil {
 			return State{}, err
 		}
-		if err := s.ValidateUpdate(previous.Definition, document.Definition); err != nil {
-			return State{}, err
+		if previous.Local.IdentityInUse() && !document.Local.IdentityInUse() {
+			return State{}, rootletinstance.ErrIdentityImmutable
 		}
-		codec, err := s.Codec(previous.Definition.Kind)
-		if err != nil {
-			return State{}, err
+		replacing := len(replaceUnused) == 1 && replaceUnused[0]
+		if replacing && (previous.Local.IdentityInUse() || document.Local.IdentityInUse()) {
+			return State{}, rootletinstance.ErrIdentityImmutable
 		}
-		input, err := rootletinstance.NewDefinitionSnapshot(document.Definition.ProviderDefinition(), []string{"process.stop"})
-		if err != nil {
-			return State{}, err
-		}
-		before, _ := json.Marshal(rootletinstance.ProviderLocalState{Managed: previous.Local.Setup.Managed, Data: previous.Local.ProviderState})
-		after, _ := json.Marshal(rootletinstance.ProviderLocalState{Managed: document.Local.Setup.Managed, Data: document.Local.ProviderState})
-		if err := codec.ValidateTransition(input, string(before), string(after)); err != nil {
-			return State{}, err
+		if !replacing {
+			validate := s.ValidateUpdate
+			if previous.Local.IdentityInUse() {
+				validate = s.ValidateUsedUpdate
+			}
+			if err := validate(previous.Definition, document.Definition); err != nil {
+				return State{}, err
+			}
+			codec, err := s.Codec(previous.Definition.Kind)
+			if err != nil {
+				return State{}, err
+			}
+			input, err := rootletinstance.NewDefinitionSnapshot(document.Definition.ProviderDefinition(), []string{"process.stop"})
+			if err != nil {
+				return State{}, err
+			}
+			before, _ := json.Marshal(rootletinstance.ProviderLocalState{Managed: previous.Local.Setup.Managed, Data: previous.Local.ProviderState})
+			after, _ := json.Marshal(rootletinstance.ProviderLocalState{Managed: document.Local.Setup.Managed, Data: document.Local.ProviderState})
+			if err := codec.ValidateTransition(input, string(before), string(after)); err != nil {
+				return State{}, err
+			}
 		}
 	}
 	if err := s.replaceLocked(output, expected, mode); err != nil {
@@ -584,6 +597,37 @@ func (s *Store) ValidateUpdate(current, next rootletinstance.Definition) error {
 	return nil
 }
 
+// After use, the executable/script/JAR target is identity as well. Runtime
+// requirements, memory, arguments and stop policy remain ordinary parameters.
+func (s *Store) ValidateUsedUpdate(current, next rootletinstance.Definition) error {
+	if err := s.ValidateUpdate(current, next); err != nil {
+		return err
+	}
+	identity := func(p rootletinstance.Process) rootletinstance.Process {
+		p.Stop = rootletinstance.StopPolicy{}
+		if p.Java != nil {
+			copy := *p.Java
+			copy.MinimumVersion, copy.InitialHeap, copy.MaximumHeap, copy.JVMArgs, copy.Args = nil, nil, nil, nil, nil
+			p.Java = &copy
+		}
+		if p.Script != nil {
+			copy := *p.Script
+			copy.Args = nil
+			p.Script = &copy
+		}
+		if p.Exec != nil {
+			copy := *p.Exec
+			copy.Args = nil
+			p.Exec = &copy
+		}
+		return p
+	}
+	if !reflect.DeepEqual(identity(current.Process), identity(next.Process)) {
+		return rootletinstance.ErrIdentityImmutable
+	}
+	return nil
+}
+
 func validateCompleteShape(data []byte, document Document) error {
 	root, err := rawObject(data, "document")
 	if err != nil {
@@ -677,8 +721,11 @@ func validateCompleteShape(data []byte, document Document) error {
 	if err != nil {
 		return err
 	}
-	if err := requireKeys(local, "local", "java", "setup", "providerState"); err != nil {
+	if err := requireKeys(local, "local", "identityLocked", "java", "setup", "providerState"); err != nil {
 		return err
+	}
+	if bytes.Equal(bytes.TrimSpace(local["identityLocked"]), []byte("null")) {
+		return errors.New("local.identityLocked must be a boolean")
 	}
 	localSetup, err := childObject(local, "setup", "local.setup")
 	if err != nil {

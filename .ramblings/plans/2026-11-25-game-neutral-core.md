@@ -10,13 +10,17 @@
 **Execution State:** `.ramblings/checklists/2026-11-25-game-neutral-core.yaml`
 **Planning Input:** `.ramblings/briefs/2026-11-25-game-neutral-core.md`
 
+**Current Contract — 2026-11-26:** 建立不等於 setup；未使用的已建立實例仍可改身份。選擇不清空或詢問 discard；Managed/Hook setup 開始後（失敗亦同）、external 首次實際執行後才固定身份。Tasks 1–10 是較早切片的歷史，若與此段或 Tasks 11–13 不同，以本段與最新使用者決議為準。
+
+**Game/Deployment Contract — Task 14:** 先選遊戲，部署方式是該遊戲下的獨立選項；基本 script/executable，Minecraft 增加 managed/JAR。方法不能改遊戲，只變更下方適用欄位。Minecraft 的非 managed wrapper 可使用外部 script/exec，不等於切換成 generic game。
+
 ## 範圍與既有工作
 
 - 這是新的語意／資料契約切換，不重開已完成的 backend-boundaries checklist，也不把該計畫的測試當成本計畫的完成證據。
 - Product Foundation mission 保持 paused，Instance Declaration Cutover 的 deferred 工作不因此恢復或結案。
 - 執行進度以 checklist 為準，規劃內容本身不代表完成證據。不做 commit、push 或 publication。
 - Rootlet 仍管理一個 root／一個 owned server process，維持單一 Go binary 與靜態 SPA。
-- 不提供 reset、清理、遊戲／平台更換、world 轉換、檔案遷移。使用者自行刪檔；缺少本機權威時才可走首次初始化。已有但損毀或不支援版本的文件不能被當成不存在。
+- 不提供 reset、清理、已使用實例的遊戲／平台更換、world 轉換、檔案遷移；未使用組態可以修改但不清理 root 檔案。使用者自行刪檔；缺少本機權威時才可走首次初始化。已有但損毀或不支援版本的文件不能被當成不存在。
 - 不重設計現有 onboarding 完成後的導航與提示；本計畫只替換資料來源、選項與提交契約。
 - 前端可有 Minecraft 適配頁面／group；後端 provider 以外不得再判斷 Minecraft、Fabric、Forge 等具體遊戲資訊。
 - Java、script、exec、OS process groups／Jobs 屬於執行技術，不是遊戲。保留有用途的 runtime 與共用 typed process spec，不因去 Minecraft 耦合把它們全改成 map。
@@ -28,7 +32,7 @@
 | 決策 | 已定案 | 保留界線 |
 | --- | --- | --- |
 | D1：格式及相容性 | 尚未 release，直接修改開發期格式，沿用 `schema_version = 1` 與本機 `formatVersion = 2`，不升版、不做舊形狀相容／遷移或雙寫。Local shape 按 common/config/providerState 分離實作，不需另加升版流程。 | 舊形狀若不符合新 validator，回欄位／格式診斷並保留 bytes；不能因版本號仍相同就接受、默默改寫、刪檔或回退。新輸出只使用 kind 同名 table。 |
-| D2：初始化後可編輯範圍 | 名稱、記憶體、argv 等日常 metadata/runtime 參數允許修改；遊戲身份與 platform 等 provider identity 固定，不把整份 Definition 鎖死。 | 依 provider/runtime 支援範圍驗證變更，保留原操作 gate。已採用 setup input、locked artifact 與 server-owned providerState 不是可任意提交的 runtime 參數。無 reset／平台更換路徑。 |
+| D2：建立與 setup 分離 | 2026-11-26 更新：未執行 setup/execution 時可修改全部身份選擇；Managed/Hook setup 開始後或 external 首次實際執行後固定身份。日常名稱、heap、argv、runtime 仍可離線修改。 | 使用後不能解鎖、清理或轉換 world。未使用重新設定由後端驗證新 provider/input、CAS 寫入，client 不寫 providerState／identityLocked。 |
 | D3：參數收集與驗證 | 前端管理 wizard 畫面與順序，後端不管理步驟、不驗證瀏覽／填寫先後；只檢查目前參數是否足夠且合法。 | 不設 stepId／allowedSteps／步驟 session。取得依賴選項前需要的參數是資料依賴，不是步驟限制；提交時重驗所有必填與跨欄位規則。 |
 
 ## 資料與 API 契約
@@ -86,6 +90,7 @@ args = ["nogui"]
 | `GET /api/v1/providers` | 已支援的 kind、label 與公開能力，不含內部建構資訊。 |
 | `POST /api/v1/onboarding/describe` | 接收 `kind` 與目前完整的 draft（可未填完）；回傳 groups、fields、options、missingParameters／diagnostics、canSubmit、catalog 狀態。Group／field 的排列是呈現提示，不代表後端步驟狀態。 |
 | `POST /api/v1/instance/bootstrap` | 保留 root／upload 的明確採用；新增 guided source 接收結構化 draft，由後端 codec 正規化並提交，不再由 browser 拼 TOML 當必經流程。 |
+| `PUT /api/v1/instance/draft` | 更新已有且未使用的 Instance，接 draft 與 revision，重驗 provider 及 setup inputs；不是第二次 bootstrap，不安裝或刪檔。 |
 | `GET/PUT /api/v1/instance/provider` | 目前實例的公開 provider 設定視圖及已允許的日常設定更新；PUT 需其設定 revision，不接受內部 providerState。 |
 | `POST /api/v1/instance/actions` | 目前 provider 公開允許的具名 action，例如接受 EULA；provider 檢查 action 與具體 payload，不是任意 method RPC，也不接受任意下載 URL 或 executable。 |
 
@@ -96,8 +101,8 @@ Start／Stop／Prepare／logs／runtime 保留通用用途；Java API 是 runtim
 - 前端保存 draft 並管理畫面流程。Describe 接受任意填寫順序的部分資料，正常未填完回 200 加 missingParameters／diagnostics 和 canSubmit=false；不因順序回 409，不設 blocked steps 或後端頁面歷史。409 保留給已初始化、revision 衝突等實際業務衝突。
 - guided submit 忽略 client 的「完成」旗標，重驗完整草稿、provider payload、目前 root 與 local authority。已初始化一律拒絕再次 bootstrap。
 - 前端適配元件可以依 kind／group 呈現，但版本相容性、選項與預設值只由 provider 提供。欄位種類限當前需要的 text/select/number/boolean/argv 等，不先做任意 schema renderer。
-- 平台在**未提交草稿**變更時，丟棄整份 Instance draft，僅用新選擇建立全新初始草稿；不搬移舊的名稱、heap、argv 或其他設定。已初始化沒有平台切換入口，也沒有 reset API。
-- 全草稿重建也清除 derived options、diagnostics、touched/dirty、preview、catalog revision、前端導航狀態及 draft-scoped errors。提交 bootstrap 開始後凍結 kind/platform 並禁止切換；不得以「忽略晚回覆」假裝取消已送出的採用。提交成功必須進入 initialized；回應遺失時重讀本機 authority 確認，不盲目重送。
+- 未使用的草稿／已建立 Instance 改平台或 kind 時，保留共同輸入及各選擇的適用欄位；只讓舊查詢結果失效，不清空整份表單、不問 discard。已使用後才不提供身份切換入口，沒有 reset API。
+- 身份選擇變更使 query generation 前進而不重建整個 DOM。提交開始後凍結切換；成功不能被忽略，失去回應須重讀並比對明確提交的參數及 revision，不能把其他客戶端的不同組態當成本次儲存成功。
 - 所有 draft-scoped 非同步結果與其錯誤都檢查 generation，包括 describe、catalog、preview、root detection、validation；不是只保護版本選項。已送出的 bootstrap 受上述凍結／成功確認規則處理，不當成可任意忽略的查詢。
 - Provider actions 明確禁止 reset、cleanup、migration、kind/platform switch 與刪檔，不能藉由通用 action 入口繞過非目標。
 
@@ -219,6 +224,84 @@ Start／Stop／Prepare／logs／runtime 保留通用用途；Java API 是 runtim
 **Completion / Re-entry:** 核心與 lifecycle tests 都遊戲中立，完整初始化／查詢／啟停可用；格式／API／UI 同批收斂，無新刪檔或切換能力。網路／browser／Windows 未實測要記錄限制，不能以 Linux unit test 宣稱真實 provider／平台已驗證。
 
 ## 續做與驗證不足處理
+
+### 2026-11-26 決策更新：建立不是 setup（取代前述建立後固定身份／切換整份清空規則）
+
+使用者確認：建立與 setup 是不同操作。草稿和已建立但未使用的實例都可修改 kind/platform/版本/啟動方式，不清空共同輸入，不因預設或互動紀錄提示 discard。Managed/Hook setup 一旦開始即固定身份，失敗仍固定，只可重試原設定；外部 executable/script/JAR 在首次實際啟動前可改，之後固定。執行中不可修改；日常名稱、heap、argv、runtime 更新保持可用。無 reset/cleanup/world conversion。
+
+### Task 11：持久化使用邊界與 setup 前重新設定
+
+**Files:** `internal/server/model.go`、`internal/store/serverstate/{store,portable}.go`、`internal/serverconfig/service.go`、`internal/lifecycle/{configuration,manager,instance}.go`、`internal/process/execution.go`、HTTP config projection/update 與對應 store/integration/app 業務 tests。
+**Steps:** 新增 server-owned identity-use marker 與唯讀公開政策狀態。未使用時以同一鎖／revision、codec 與 verified input 流程重新建立本機設定，不能使用 client providerState。普通 Save 不成為解鎖捷徑；setup/已開始的 artifact/hook 記錄不可被回退。Managed/Hook 在執行前持久化鎖；external 在首次執行邊界持久化鎖，保留確定未執行時失敗的可編輯性與未知結果保守鎖定。HTTP 不再一律拒絕未使用 config/kind 改動。
+**Verification:** `go test ./...`；業務案例：建立後換 kind/platform/process 成功、revision 競爭不覆寫、setup 失敗後拒絕身份變更但 runtime 可改、external 準備 no-op 不鎖／首次真正啟動後重啟仍鎖、客戶端不能清 marker 或注入私有 state、損毀文件不回退。
+
+### Task 12：保留輸入並編輯已建立未 setup 的實例
+
+**Files:** `web/src/lib/{onboarding-draft.js,rootlet.ts,api/rootlet.ts}`、`web/src/lib/components/{InstanceOnboarding,InstanceConfiguration}.svelte`、相關前端業務 tests。
+**Steps:** 取消 reset/discard 判斷；選擇改變只替換選中 provider/process 所需形狀，保留共同輸入與 raw argv，不把非作用中 provider config 寫到新 kind。使 identity-change generation 只隔離舊查詢，不刪除表單。以後端 marker 決定已建立實例是否可編輯，載入現值後用 revision 更新而非再次 bootstrap；鎖定後只允許日常欄位。保留 Task 10 的穩定 DOM、當前驗證資格、凍結提交與結果恢復。
+**Verification:** `npm test`／`npm run check`／`npm run build`、changed Svelte autofixer；真實 browser 空白表單切換 script/exec 無 confirm、帶文字換平台不清空、建立後未 setup 再修改並保存；setup/Start 後前後端一致鎖身份。
+
+### Task 13：整體驗證與契約文件同步
+
+**Files:** README、本 brief/plan/checklist 中被取代的鎖定規則與實際驗證紀錄。
+**Verification:** `make test`、相關 race tests、`go vet ./...`、實際 binary/browser 建立→修改→setup/首次 Start 矩陣；不得把 deployment.ready（尤其 external no-op）誤當作已使用，也不以過去 Task 7/9/10 的完成紀錄替代新證據。不 commit 或改寫既有歷史。
+
+### Task 14：遊戲先選，部署方式獨立（2026-11-26 使用者修正）
+
+**Contract:** Create Instance 先選遊戲，再選部署方式。基本部署方式為 Script／Executable；Minecraft 額外提供 Managed／JAR。部署方式只切換下方欄位與 process/setup 形狀，絕不反向改動 game kind；只有遊戲選單可改遊戲。保留共同輸入、查詢隔離及先前使用鎖定邊界。選 Minecraft 的外部 script/exec 仍保有 Minecraft 設定／EULA／console 能力，不偽裝成 generic game；只有 managed 安裝必須使用直接 Java process。
+**Files:** `web/src/lib/components/InstanceOnboarding.svelte`、`web/src/lib/onboarding-draft.js`、`internal/provider/minecraft/{config,wizard}.go`、provider/app/frontend business tests 及 browser case、README/brief/checklist。
+**Steps:** 移除部署選擇推導 game 的邏輯與全域四卡片；未選遊戲不送無效 describe，先提示選遊戲。根據已選遊戲顯示允許的部署方式，下方只顯示目前 process 的欄位。Minecraft codec 接受外部 script/exec、仍拒絕 managed 非 Java；wizard 不對非 Java 回傳直接 Java runtime/heap/JVM 欄位。不要加 backend wizard 頁面順序或第二份版本相容性真相。
+**Verification:** 真實 browser 驗未選 game、generic 的兩方式、Minecraft 的四方式逐一切換 game 不變／欄位對應／輸入保留，Minecraft 外部方式可實際保存再重新載入。Go 用 fake catalog/offline temporary root 驗 direct JAR + script/exec 合法、managed 非 Java 拒絕、EULA 規則仍有效且外部 process 不需要 Java inventory。`npm test/check/build`、Svelte autofixer、`go test ./...`、`make test`。
+
+### Task 15：可見的驗證訊息與 Managed 建議預設值
+
+**Contract:** 不需捲到表單最下方才看到驗證結果；摘要置於表單上方且可跳到問題，詳細訊息靠近對應欄位／群組。Managed 新建採用 provider 的建議值（名稱、platform、目前可用的穩定精確版本、適用 loader、heap、args、runtime），不讓前端擁有第二份版本相容性。只填空白且未碰過的值；使用者已輸入、刻意清空、已儲存值與既有精確版本不可被後續回覆覆蓋。讀查／預設填入不建立、不 setup、不 Start。
+**後續已接受的選項精簡：** Minecraft 正常新建僅提供 Managed／JAR／Script；Executable 留給 Generic／其他遊戲。保留底層外部執行能力與已載入的宣告，不因隱藏一張新建卡片而改寫現有設定；部署方式仍不得反向改遊戲。此項取代 Task 14 的 Minecraft 四卡片要求。
+**建議值細節：** 自動建議值可隨使用者明確修改 platform/version 依賴而重新計算；已由使用者選定的精確值仍保留。Loader 的明確修改／清空按 game+platform 記住，不能把 Fabric 的 touched 狀態錯套到首次選 NeoForge；背景更新不清非空版本。摘要在捲動區之外固定顯示，不能用覆蓋表單控制項的 sticky 區塊擋住操作。
+**Files:** `web/src/lib/components/InstanceOnboarding.svelte`、`web/src/lib/onboarding-draft.js`、`internal/provider/minecraft/wizard.go`、provider/frontend/browser 業務 tests、README/checklist。
+**Verification:** fake catalog 驗 default 來自同次 provider options、無目錄時不杜撰版本；前端驗只填 untouched 空白、跨 family args 清空不被 nogui 覆蓋、舊回覆不改目前草稿。真實 browser 驗頂部摘要與 Script 群組錯誤可見、點擊導向目標；Managed 選擇後推薦值自動就緒且實際可儲存，改值後目錄／其他欄位更新不覆蓋。`npm test/check/build`、Svelte autofixer、`go test ./...`、`make test`。
+
+### Task 16：精簡部署選擇與穩定表單幾何
+
+**Contract:** Managed/JAR/Script 縮成並排選擇按鈕，長說明改成共用選取說明，不以大卡片迫使使用者捲動。輸入框／select 固定高度，欄位靠上對齊；驗證訊息出現／消失不拉伸鄰欄或推動下方欄位。保留固定高度回饋空間，長訊息可由頂部摘要完整閱讀／跳到問題。使用者另要求移除 `Use provider-suggested arguments` 按鈕；保留 Managed 初始安全預設，但沒有一鍵覆寫入口。
+**最新使用者修正：** Create Instance 不選 Java runtime，新建使用 Auto，不為建立表單掃描 inventory；runtime 仍可在建立後的 Instance settings 調整。已儲存草稿的 runtime 不可因隱藏新建欄位而被覆寫；Edit Instance 保留既有 runtime 編輯能力。
+**Files:** `web/src/lib/components/InstanceOnboarding.svelte`、`web/test/onboarding-browser.test.js`、README、checklist。
+**Verification:** 真實 DOM 比較 desktop/narrow 三按鈕同列及緊湊高度；初次填寫欄位可見；驗證前後控制項高度、寬度及相對座標不變，鄰欄不跟著長大，錯誤仍可讀及導向。驗證覆寫按鈕不存在且自訂參數保留。Svelte autofixer、`npm test/check/build`、`make test`。不改 provider/default/identity 政策、不 commit。
+
+### Task 17：依部署方式呈現 Java 選擇並共用 runtime 管理視窗
+
+**Contract:** 取代 Task16 對所有新建 Java 一律隱藏選擇的規則。Managed 新建不顯示 Java 推薦／最低版本／runtime 控制，由 Rootlet Auto 管理，建立後仍可改。JAR 在原本 Java major 欄位位置改為 runtime 下拉選單，右側按鈕開啟同一個 runtime library modal，不離開或重建草稿。掃描與安裝後更新可選 runtime，不默默更換選擇。新建 JAR 切到 Managed 使用 Auto，返回 JAR 保留明確選擇。既有設定的 runtime 與 minimumVersion 均保留；minimumVersion 是可選相容性提示，不從所選 runtime major 假造，後續 editor 不能強迫原本未指定的提示。
+**Files:** `web/src/lib/components/{InstanceOnboarding,InstanceConfiguration,JavaRuntimeLibrary}.svelte`、`web/src/routes/settings/+page.svelte`、`web/test/onboarding-browser.test.js`、README/checklist。
+**後續使用者確認：** 編輯頁亦移除最低 Java major 的手動輸入與對該輸入的前端驗證／readonly 接線，只保留 runtime 選擇；既有 minimumVersion 資料及 provider 內部需求不刪除、不轉換，runtime／heap 更新仍原樣 round-trip。可保留唯讀版本資訊，不再讓使用者同時維護兩份 Java 選擇。
+**Steps:** 抽出 Settings 現有 inventory/catalog/verified install dialog，保留 directory 設定及安裝期間的 busy/close 保護；以 typed callbacks 發布 inventory、install/busy 狀態，非導航或全域草稿重設。JAR 支援 Auto、有效 inventory ID 與既有缺失 ID 的保留顯示；Managed 建立不掃 inventory，existing editor 仍可使用。
+**Verification:** 每個 changed Svelte autofixer，`npm test/check/build`、`make test`；真實 embedded binary/browser 驗 Managed 無 Java 控制、JAR 同列 select/manage、開關/Escape/窄畫面不丟草稿或焦點、不隱含建立；真實 scan 更新及錯誤重試。用明確標示的 browser transport fixtures 驗 install 完成後 inventory 更新、pending 不可關閉、失敗可重試；不以 fixture 宣稱下載／Java 執行。驗 Settings 共用 modal、existing minimumVersion/runtime 保留，以及既有 create/edit/identity 鎖定回歸。不 commit。
+
+### Task 18：釐清伺服器 JAR 欄位命名
+
+**Scope:** 使用者確認將 Create 的 `JAR path` 改為 `Server JAR`，加上 `server.jar` placeholder，與右側 Java runtime 選單及既有編輯頁命名一致。只改呈現與對應 browser locators，不更改路徑值、預設值、驗證或執行政策。
+**Verification:** changed Svelte autofixer、`npm test`、`npm run check`、`npm run build`、`git diff --check`；這次純文案修改不以先前 browser 紀錄宣稱重跑實測。
+
+### Task 19：新建 JAR 預填 server.jar
+
+**Scope:** 使用者要求將 Task18 的範例改成實際初始值；新建 JAR 草稿預填 `server.jar`，不是每次驗證自動補空白。保留使用者修改、刻意清空、方法切換記憶和既有設定；不改 Managed 輸出、檔案或 runtime 政策。
+**Files / verification:** `web/src/lib/onboarding-draft.js`、draft business tests 及 browser default-value assertion；`npm test`、`npm run check`、`npm run build`、`git diff --check`。單元案例驗初始值與平台／方式變更後保留自訂及空白路徑。不以預填值宣稱檔案存在或已執行。
+
+### Task 20：匯入參數先進 Create Instance 檢查再建立
+
+**Contract:** root instance.toml／上傳或貼上 TOML 的 UI import 只解析成未儲存草稿，帶入同一個 Create Instance 表單供檢查修改；按 Create 才建立 authority，取消、讀查、驗證不 setup／Start／改宣告。既有 authority（含損毀）不可被預覽或再次 import 覆蓋。完整保留 canonical provider config、明確空值／argv／heap、minimumVersion、已正規化 stop、Hook 與 Java argfile／bundled installer，不套新建的建議值。只有使用者明確換部署方式才替換該 process contract。
+**Backend:** Portable 提供非變更性的 import preview，沿用 packfile/provider codec。root preview 提供 manifest revision；Create 的來源明確為 root 或 upload 並帶編輯後 draft，root 需 expected revision，沿用 store→manifest 鎖序並在採用前後檢查來源。最終仍重新驗 provider/envelope/runtime 與 setup inputs，不接受 private local/providerState。保留既有程式用 raw root/upload bootstrap，UI 不再直接呼叫它。匯入宣告沿用 codec 合法性而非強制目前 catalog 可用；describe 的 declaration 驗證模式與 final imported-draft 提交均由同一 codec/envelope 驗證，普通新建仍使用原本 provider catalog 規則。無後端 wizard 步驟、session/token 或 migration。
+**Frontend:** import dialog 讀查成功後經 typed callback/context 開同一 wizard；root detected import 可直接切入。匯入旗標阻止 suggestions／dependent automatic clears，完整 clone canonical definition 而非前端重建 TOML。顯示 imported Hook／argfile／installer 值；欄位與 raw argv 保留、晚回覆隔離、提交凍結和 authority recovery 不退回。
+**驗證路徑補充：** provider 可透過 DeclarationWizard 提供無 catalog 查詢的宣告編輯欄位，Minecraft 使用該路徑；HTTP 仍以同一 codec/envelope/runtime diagnostics 決定宣告合法性。UI 先檢查再建立，不代表 API 要保存或驗證 wizard 導航歷史；原本 raw root/upload 明確 bootstrap 仍是合法首次建立 API，不提供 reimport。
+**Files:** `internal/store/serverstate/portable.go`、`internal/httpapi/{instance,onboarding}.go`、app/store 業務 tests；`web/src/lib/{api/rootlet.ts,rootlet.ts,onboarding-draft.js}`、`components/{InstanceOnboarding,InstanceManifestDialog,InstanceConfiguration}.svelte`、layout/Instance route、frontend/browser tests、README/checklist。
+**Verification:** preview 無 authority／setup 寫入、invalid/symlink/missing/existing/damaged guard；root revision change/remove 與採用期間改動拒絕且不覆寫、upload detached snapshot；Hook／argfile／bundled installer／provider config／omitted-stop 正規化與 private state 拒絕；catalog 離線仍可檢查與建立合法匯入宣告。真實 browser 驗 root 與 upload import→已帶值 Create→修改→明確 Create，取消未建立、預設不覆蓋、檔案不改、重送／已初始化拒絕；既有 create/runtime 管理回歸。每個 changed Svelte autofixer、npm test/check/build、go test ./...、相關 race、make test、git diff --check。不 commit。
+
+### Task 10：修正初始化表單互動回歸（使用者回報）
+
+**Scope:** 修正重構後 dropdown 導致欄位重建／文字遺失、無法完成建立的回歸；保留既有操作呈現與新 provider API，不另設計初始化流程。
+**Files:** `web/src/lib/components/InstanceOnboarding.svelte`、`web/src/lib/onboarding-draft.js`、相關業務回歸測試及本 checklist。
+**Steps:** 先以真實瀏覽器重現，分開穩定表單輸入、展示用 options 與當前草稿驗證有效性；一般版本／runtime／stop 選擇不清空文字，不將 lookup pending 當成移除欄位。檢查 dialog attachment 是否意外追蹤草稿。只有明確 kind/platform 身份變更才建立新草稿，不能把 launch method 或普通參數改動當成整份重置；恢復原本 launch-method 卡片互動。已提交凍結與過期回覆隔離不退回。
+**Verification:** 重現前後對照；測試保留輸入、pending/失敗時 options 不消失但舊 canSubmit 不可用、argv 輸入不中斷、普通 dropdown 操作後可真正提交；瀏覽器從填表到本機 authority 建立，確認名稱／heap／argv／精確版本正確且沒有隱含 Start。`npm test`、`npm run check`、`npm run build`、每個 changed Svelte autofixer、`make test`。
+**Completion:** 不能只以 controller unit tests 或一次空白表單建立宣稱修好，必須驗普通填表、焦點／DOM 穩定及真實提交。此項回歸不改既有 core/API 邊界、不自動 commit 或改寫 c847494。
 
 從 checklist 選一項 runnable task；D1–D3 已由使用者定案，Task 1 從契約核對與基線開始，不重新等待決策。每項完成只記實際業務案例與命令結果，不維護 advisory 狀態。既有測試失敗先保留並分類，不能改期望值掩蓋不相容。
 

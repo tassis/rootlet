@@ -38,6 +38,14 @@ type BootstrapRequest struct {
 	Content     string                      `json:"content,omitempty"`
 	JavaRuntime string                      `json:"javaRuntime,omitempty"`
 	Definition  *rootletinstance.Definition `json:"-"`
+	// Only reviewed root declarations carry this expected source revision.
+	ManifestRevision string `json:"manifestRevision,omitempty"`
+}
+
+type ImportPreview struct {
+	Source           BootstrapSource            `json:"source"`
+	Definition       rootletinstance.Definition `json:"definition"`
+	ManifestRevision *string                    `json:"manifestRevision"`
 }
 
 type AdoptionResult struct {
@@ -121,6 +129,37 @@ func (s *Portable) InspectManifest() (ManifestInspection, error) {
 	return ManifestInspection{Exists: state.Exists, Valid: parsed.Valid(), Diagnostics: append([]rootletinstance.Diagnostic{}, parsed.Diagnostics...)}, nil
 }
 
+// PreviewImport parses a declaration without creating local authority or
+// preparing/verifying executable setup inputs. Create revalidates those inputs.
+func (s *Portable) PreviewImport(request BootstrapRequest) (ImportPreview, error) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	current, _, err := s.loadOptionalDocumentLocked()
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	if current != nil {
+		return ImportPreview{}, ErrAlreadyInitialized
+	}
+	if request.Source == BootstrapSourceRoot {
+		s.manifestLock.Lock()
+		defer s.manifestLock.Unlock()
+	}
+	data, state, err := s.readBootstrapSourceLocked(request)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	parsed := packfile.ParseInstance(data, s.store.codecs)
+	if !parsed.Valid() {
+		return ImportPreview{}, &InvalidManifestError{Diagnostics: parsed.Diagnostics}
+	}
+	preview := ImportPreview{Source: request.Source, Definition: parsed.Definition.Definition()}
+	if request.Source == BootstrapSourceRoot {
+		preview.ManifestRevision = &state.Revision
+	}
+	return preview, nil
+}
+
 func (s *Portable) Bootstrap(request BootstrapRequest) (AdoptionResult, error) {
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
@@ -132,7 +171,7 @@ func (s *Portable) Bootstrap(request BootstrapRequest) (AdoptionResult, error) {
 	if current != nil {
 		return AdoptionResult{Document: *current, State: state}, ErrAlreadyInitialized
 	}
-	if request.Source == BootstrapSourceRoot {
+	if request.Source == BootstrapSourceRoot || request.ManifestRevision != "" {
 		s.manifestLock.Lock()
 		defer s.manifestLock.Unlock()
 	}
@@ -140,6 +179,16 @@ func (s *Portable) Bootstrap(request BootstrapRequest) (AdoptionResult, error) {
 	var definition rootletinstance.Definition
 	var sourceState State
 	if request.Source == BootstrapSourceGuided {
+		if request.ManifestRevision != "" {
+			_, sourceState, _, err = readRegularFile(s.manifestPath, false)
+			expected := State{Exists: true, Revision: request.ManifestRevision}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return AdoptionResult{}, err
+			}
+			if !sourceState.Equal(expected) {
+				return AdoptionResult{}, &ConflictError{Path: s.manifestPath, Expected: expected, Current: sourceState, Cause: errors.New("instance manifest changed since import preview")}
+			}
+		}
 		if request.Definition == nil {
 			return AdoptionResult{}, errors.New("guided definition is required")
 		}
@@ -175,9 +224,9 @@ func (s *Portable) Bootstrap(request BootstrapRequest) (AdoptionResult, error) {
 	if !reflect.DeepEqual(local, verifiedLocal) {
 		return AdoptionResult{}, &ConflictError{Path: s.manifestPath, Expected: sourceState, Current: sourceState, Cause: errors.New("declared setup input changed during adoption")}
 	}
-	if request.Source == BootstrapSourceRoot {
+	if request.Source == BootstrapSourceRoot || request.ManifestRevision != "" {
 		_, currentSource, _, err := readRegularFile(s.manifestPath, false)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return AdoptionResult{}, err
 		}
 		if !currentSource.Equal(sourceState) {
@@ -201,6 +250,116 @@ func applyBootstrapJavaRuntime(local *rootletinstance.LocalState, runtimeID stri
 		return
 	}
 	local.Java.Runtime = runtimeID
+}
+
+// UpdateDraft re-verifies adoption inputs without installing or cleaning files.
+// Only this transaction may replace an unused identity; ordinary Save cannot.
+func (s *Portable) UpdateDraft(definition rootletinstance.Definition, expected State, runtimeID string) (Document, State, error) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	current, state, err := s.store.loadLocked()
+	if err != nil {
+		return Document{}, state, err
+	}
+	if !state.Equal(expected) {
+		return Document{}, state, &ConflictError{Path: s.store.path, Expected: expected, Current: state}
+	}
+	if current.Local.IdentityInUse() {
+		return Document{}, state, rootletinstance.ErrIdentityImmutable
+	}
+	definition, err = s.store.NormalizeDefinition(definition)
+	if err != nil {
+		return Document{}, state, err
+	}
+	local, err := s.buildAdoptedLocal(definition)
+	if err != nil {
+		return Document{}, state, err
+	}
+	verified, err := s.buildAdoptedLocal(definition)
+	if err != nil {
+		return Document{}, state, err
+	}
+	if !reflect.DeepEqual(local, verified) {
+		return Document{}, state, &ConflictError{Path: s.store.path, Expected: expected, Current: state, Cause: errors.New("setup inputs changed during draft update")}
+	}
+	applyBootstrapJavaRuntime(&local, runtimeID)
+	document := Document{FormatVersion: FormatVersion, Definition: definition, Local: local}
+	next, err := s.store.saveLocked(document, expected, true)
+	return document, next, err
+}
+
+func (s *Portable) LockIdentity(expected State) (Document, State, error) {
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	document, state, err := s.store.loadLocked()
+	if err != nil {
+		return Document{}, state, err
+	}
+	if !state.Equal(expected) {
+		return Document{}, state, &ConflictError{Path: s.store.path, Expected: expected, Current: state}
+	}
+	if document.Local.IdentityLocked {
+		return document, state, nil
+	}
+	document.Local.IdentityLocked = true
+	next, err := s.store.saveLocked(document, state)
+	return document, next, err
+}
+
+// LaunchReservation records the boundary before a child can touch the root.
+// Only a definite failure before execution can consume its private rollback.
+type LaunchReservation struct {
+	store  *Store
+	before *Document
+	state  State
+}
+
+func (s *Portable) ReserveLaunch(expected State) (*LaunchReservation, error) {
+	before, state, err := s.store.Load()
+	if err != nil {
+		return nil, err
+	}
+	_, sealed, err := s.LockIdentity(expected)
+	if err != nil {
+		return nil, err
+	}
+	reservation := &LaunchReservation{store: s.store, state: sealed}
+	if !before.Local.IdentityInUse() && state.Equal(expected) {
+		reservation.before = &before
+	}
+	return reservation, nil
+}
+
+func (r *LaunchReservation) CancelUnexecuted() error {
+	if r.before == nil {
+		return nil
+	}
+	r.store.mu.Lock()
+	defer r.store.mu.Unlock()
+	data, state, mode, err := r.store.readCurrentLocked()
+	if err != nil {
+		return err
+	}
+	if !state.Equal(r.state) {
+		return &ConflictError{Path: r.store.path, Expected: r.state, Current: state}
+	}
+	current, err := r.store.decodeDocument(data, r.store.path, state.Revision)
+	if err != nil {
+		return err
+	}
+	current.Local.IdentityLocked = r.before.Local.IdentityLocked
+	if !reflect.DeepEqual(current, *r.before) {
+		return rootletinstance.ErrIdentityImmutable
+	}
+	output, err := json.MarshalIndent(r.before, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := r.store.replaceLocked(append(output, '\n'), state, mode); err != nil {
+		return err
+	}
+	r.before = nil
+	return nil
 }
 
 func (s *Portable) ExportPreview() (ExportPreview, error) {

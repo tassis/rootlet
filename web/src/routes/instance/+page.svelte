@@ -49,7 +49,7 @@
 {/if}
 
 {#if !$instance.configuration.exists && page.url.searchParams.get('action') === 'import'}
-  <InstanceManifestDialog mode="import" serverStatus={$runtime.status} detectedManifest={$instance.initialization.manifestExists} onClose={() => { void goto('/instance', { replace: true }); }} onSaved={configurationSaved} />
+  <InstanceManifestDialog mode="import" serverStatus={$runtime.status} detectedManifest={$instance.initialization.manifestExists} onClose={() => goto('/instance', { replace: true })} onSaved={configurationSaved} />
 {/if}
 
 <style>

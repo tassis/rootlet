@@ -37,6 +37,10 @@ args=["nogui"]
 	if err != nil {
 		t.Fatal(err)
 	}
+	initial.Document, initial.State, err = service.LockIdentity(initial.State)
+	if err != nil {
+		t.Fatal(err)
+	}
 	definition := initial.Document.Definition
 	name, heap := "Renamed", "6G"
 	definition.Name = &name

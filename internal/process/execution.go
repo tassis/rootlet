@@ -21,6 +21,21 @@ type Handle struct {
 	closed bool
 }
 
+type StartError struct {
+	Executed bool
+	Cause    error
+}
+
+func (e *StartError) Error() string { return e.Cause.Error() }
+func (e *StartError) Unwrap() error { return e.Cause }
+func MayHaveExecuted(err error) bool {
+	var start *StartError
+	if errors.As(err, &start) {
+		return start.Executed
+	}
+	return true
+}
+
 func Start(spec server.LaunchSpec, output io.Writer) (*Handle, error) {
 	return start(spec, output, attachPreparationProcess)
 }
@@ -31,18 +46,18 @@ func start(spec server.LaunchSpec, output io.Writer, attach func(*exec.Cmd) (pre
 	configurePreparationProcess(cmd)
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, fmt.Errorf("open server input: %w", err)
+		return nil, &StartError{Cause: fmt.Errorf("open server input: %w", err)}
 	}
 	if err := cmd.Start(); err != nil {
 		_ = input.Close()
-		return nil, fmt.Errorf("start server: %w", err)
+		return nil, &StartError{Cause: fmt.Errorf("start server: %w", err)}
 	}
 	owner, err := attach(cmd)
 	if err != nil {
 		_ = input.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, fmt.Errorf("attach server process ownership: %w", err)
+		return nil, &StartError{Executed: MayHaveExecuted(err), Cause: fmt.Errorf("attach server process ownership: %w", err)}
 	}
 	return &Handle{cmd: cmd, owner: owner, Input: input}, nil
 }

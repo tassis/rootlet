@@ -302,6 +302,13 @@ func TestStoreRejectsIncompleteUnknownAndInapplicableLocalFields(t *testing.T) {
 		data func(t *testing.T) []byte
 	}{
 		{
+			name: "unknown execution history cannot default to editable",
+			data: func(t *testing.T) []byte {
+				data := marshalDocument(t, validExecDocument())
+				return []byte(strings.Replace(string(data), `"identityLocked": false,`, "", 1))
+			},
+		},
+		{
 			name: "missing nullable field",
 			data: func(t *testing.T) []byte {
 				data := marshalDocument(t, validJavaDocument())

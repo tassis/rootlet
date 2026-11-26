@@ -15,6 +15,7 @@ const (
 )
 
 type ConfigurationSnapshot struct {
+	IdentityLocked    bool                         `json:"identityLocked"`
 	State             string                       `json:"state"`
 	Exists            bool                         `json:"exists"`
 	Definition        *rootletinstance.Definition  `json:"definition"`
@@ -84,6 +85,7 @@ func (m *Manager) configurationSnapshot() (ConfigurationSnapshot, error) {
 	snapshot.Exists = true
 	snapshot.Definition = &result.Document.Definition
 	snapshot.Local = &result.Document.Local
+	snapshot.IdentityLocked = result.Document.Local.IdentityInUse()
 	return snapshot, nil
 }
 

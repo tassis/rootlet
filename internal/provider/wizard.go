@@ -155,6 +155,12 @@ type Wizard interface {
 	Describe(context.Context, OnboardingDraft) (OnboardingDescription, error)
 }
 
+// DeclarationWizard supplies editing fields without consulting a recommendation
+// catalog. Imported definitions are validated by the codec, like portable input.
+type DeclarationWizard interface {
+	DescribeDeclaration(context.Context, OnboardingDraft) (OnboardingDescription, error)
+}
+
 // WizardLookup is independent of the currently initialized operational provider.
 // It serves requested kinds before local authority exists, without replacing
 // the manager's launch/preparation/console service selection.

@@ -11,6 +11,7 @@ import { apiRequest } from '#lib/api/client.ts';
 import type { OnboardingDescription, OnboardingDraft, ProviderDescriptor } from '#lib/onboarding.ts';
 
 export interface InstanceConfigurationDocument {
+  identityLocked: boolean;
   state: 'absent' | 'valid' | 'error';
   exists: boolean;
   definition: InstanceDefinition | null;
@@ -143,7 +144,19 @@ export function saveInstanceConfiguration(update: InstanceConfigurationUpdate) {
   }, 'Unable to save instance configuration');
 }
 
-export type InstanceBootstrapRequest = { source: 'root'; javaRuntime?: string } | { source: 'upload'; content: string; javaRuntime?: string } | { source: 'guided'; draft: OnboardingDraft };
+export type InstanceImportRequest = { source: 'root' } | { source: 'upload'; content: string };
+export interface InstanceImportPreview {
+  source: 'root' | 'upload';
+  definition: InstanceDefinition;
+  manifestRevision: string | null;
+}
+export type InstanceBootstrapRequest = { source: 'root'; javaRuntime?: string } | { source: 'upload'; content: string; javaRuntime?: string } | { source: 'guided'; draft: OnboardingDraft } | { source: 'root'; draft: OnboardingDraft; manifestRevision: string } | { source: 'upload'; draft: OnboardingDraft };
+
+export function previewInstanceImport(request: InstanceImportRequest) {
+  return apiRequest<InstanceImportPreview>('/api/v1/onboarding/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request)
+  }, 'Unable to read the imported declaration');
+}
 
 export interface BootstrapConfirmation {
   configuration: InstanceConfigurationDocument;
@@ -157,6 +170,12 @@ export function bootstrapInstance(request: InstanceBootstrapRequest) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request)
   }, 'Unable to initialize the instance');
+}
+
+export function saveInstanceDraft(revision: string, draft: OnboardingDraft) {
+  return apiRequest<BootstrapConfirmation>('/api/v1/instance/draft', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, draft })
+  }, 'Unable to save the unused Instance configuration');
 }
 
 export function getInstanceExport() {
@@ -216,8 +235,8 @@ export function getProviders() {
   return apiRequest<{ providers: ProviderDescriptor[] }>(routes.providers, undefined, 'Unable to load supported providers');
 }
 
-export function describeOnboarding(draft: OnboardingDraft) {
-  return apiRequest<OnboardingDescription>(routes.describe, {
+export function describeOnboarding(draft: OnboardingDraft, declaration = false) {
+  return apiRequest<OnboardingDescription>(`${routes.describe}${declaration ? '?declaration=true' : ''}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft)
   }, 'Unable to validate onboarding parameters');
 }

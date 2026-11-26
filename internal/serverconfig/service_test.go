@@ -253,10 +253,14 @@ method="kill"
 	}
 }
 
-func TestUpdateAllowsOperationalFieldsButRejectsAdoptionIdentity(t *testing.T) {
+func TestUpdateAfterUseAllowsOperationalFieldsButRejectsIdentity(t *testing.T) {
 	root := t.TempDir()
 	service := NewService(mustNewStore(t, root))
 	adopted, err := service.Bootstrap(BootstrapRequest{Source: BootstrapSourceUpload, Content: validExternalManifest("server")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted.Document, adopted.State, err = service.LockIdentity(adopted.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +376,10 @@ method="kill"
 	if err != nil {
 		t.Fatal(err)
 	}
+	adopted.Document, adopted.State, err = service.LockIdentity(adopted.State)
+	if err != nil {
+		t.Fatal(err)
+	}
 	changedIdentity := adopted.Document.Definition
 	changedIdentity.Kind = "different-kind"
 	if _, _, err := service.Update(UpdateRequest{Expected: adopted.State, Definition: changedIdentity, Local: adopted.Document.Local}); !errors.Is(err, rootletinstance.ErrIdentityImmutable) {
@@ -403,6 +411,10 @@ method="kill"
 `
 	service := NewService(mustNewStore(t, root))
 	adopted, err := service.Bootstrap(BootstrapRequest{Source: BootstrapSourceUpload, Content: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted.Document, adopted.State, err = service.LockIdentity(adopted.State)
 	if err != nil {
 		t.Fatal(err)
 	}

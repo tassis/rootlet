@@ -1,5 +1,5 @@
 import { writable, type Writable } from 'svelte/store';
-import type { BootstrapConfirmation } from '#lib/api/rootlet.ts';
+import type { BootstrapConfirmation, InstanceImportPreview } from '#lib/api/rootlet.ts';
 
 export type ServerStatus = 'online' | 'offline' | 'preparing' | 'starting' | 'stopping';
 
@@ -72,6 +72,7 @@ export interface InstanceLocalState {
 }
 
 export interface InstanceConfigurationStatus {
+  identityLocked: boolean;
   state: 'absent' | 'valid' | 'error';
   exists: boolean;
   revision: string | null;
@@ -191,7 +192,7 @@ export interface LogBatch {
 export const fallbackInstance: Instance = {
   name: 'Server Instance',
   root: 'Connecting...',
-  configuration: { state: 'absent', exists: false, revision: null, path: '.rootlet/instance.json', diagnostics: [] },
+  configuration: { identityLocked: false, state: 'absent', exists: false, revision: null, path: '.rootlet/instance.json', diagnostics: [] },
   driver: { capabilities: [] },
   launch: {
     ready: false,
@@ -231,6 +232,7 @@ export interface ServerContext {
   refreshAll: () => Promise<void>;
   refreshInstance: () => Promise<void>;
   initializeInstance: () => Promise<void>;
+  reviewInstanceImport: (preview: InstanceImportPreview) => Promise<void>;
   confirmInitialization: (confirmation: BootstrapConfirmation) => void;
   prepareInstance: () => Promise<boolean>;
   serverAction: (action: 'start' | 'stop') => Promise<boolean>;

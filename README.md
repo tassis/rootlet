@@ -58,6 +58,38 @@ The web UI uses route-based modules such as `/instance`, `/console`, and
 `/configuration`. Runtime and player state are polled independently from low-frequency instance metadata,
 while `/api/v1/instance/logs?after=<cursor>` returns only new console lines.
 
+Create Instance first selects the **game**, then its **deployment method**.
+Generic/other games offer Script and Executable; normal Minecraft creation offers
+Managed, existing JAR and Script. Deployment choices only change the relevant form
+fields and process contract, never the selected game. A Minecraft script or
+executable wrapper still uses the Minecraft provider's configuration, EULA and
+console capabilities, but does not require a direct Java runtime selection.
+Managed Minecraft preparation still requires a direct Java process.
+Managed creation uses Auto for Java without a version/runtime selector or inventory
+scan. Existing JAR creation instead offers a runtime selector with an adjacent
+button opening the same runtime library used by Settings, without leaving the
+draft. Scans and installations refresh the available choices but do not silently
+select a different runtime. Runtime selection remains available after creation;
+editing an existing definition preserves its saved selection even when that runtime is
+not available on the current machine.
+The optional Java compatibility-major hint is separate from the selected runtime;
+neither creation nor the Instance editor asks for it manually. Existing hints are
+retained when saving other settings, not fabricated from the runtime's major version.
+
+Validation stays visible above the scrolling form and beside the affected fields;
+Review issue moves focus to the relevant input. New Managed drafts receive
+provider recommendations: a server name, Vanilla, an available stable exact game
+version, compatible maintained loader where available, 1G/4G heap, `nogui`, and
+Auto runtime. Review memory for the host before saving. Only untouched empty
+fields are filled; explicit edits/clears and saved values are preserved. Automatic
+version/loader recommendations can be recalculated after a deliberate dependency
+change, but background refresh does not replace a selected exact version. An
+unavailable catalog never supplies an invented version or authorizes saving.
+The underlying external executable capability remains available for authored or
+existing declarations; hiding its Minecraft creation card does not rewrite them.
+Deployment choices stay compact in one row, including on narrow screens. Controls
+and validation feedback reserve their space so errors do not resize nearby inputs.
+
 ## Rootlet settings
 
 The Settings page stores machine-local Rootlet preferences inside the managed
@@ -80,11 +112,22 @@ that slot, and the inventory refreshes when installation completes.
 
 ## Portable instance manifest
 
-Server-pack authors can ship `instance.toml` in the pack root. Rootlet previews
-and imports this file only when an operator explicitly confirms initialization
-of an uninitialized root. It never watches the file or uses it directly when
-starting the server. Existing local authority cannot be re-imported or reset
-through the API.
+Server-pack authors can ship `instance.toml` in the pack root. In the UI, importing
+that file or an uploaded/pasted declaration first loads its parameters into
+**Create Instance**. Review or edit them, then explicitly Create; importing,
+validating or cancelling the review does not create local authority, run setup,
+or start the server. Root declarations carry a revision check so a changed source
+cannot be silently adopted after review. Uploaded declarations become detached
+editable snapshots. Neither flow rewrites the source file.
+
+Imported parameters keep their explicit empty values, setup hooks, Java argument
+files and bundled installer paths instead of receiving new-instance suggestions.
+Declaration validation uses the provider codec without needing a live version
+catalog. Setup inputs are verified again only when Create commits. The API still
+supports explicit first-time bootstrap without requiring UI navigation history;
+existing or damaged local authority cannot be re-imported or reset.
+
+Rootlet never watches the TOML or uses it directly when starting the server.
 
 The development format keeps TOML `schema_version = 1` and local JSON
 `formatVersion = 2`. Provider fields belong to the table named by `kind`, such as
@@ -92,6 +135,12 @@ The development format keeps TOML `schema_version = 1` and local JSON
 from private `local.providerState`. This is an unreleased format cutover, not a
 migration: old shapes (including `[minecraft]`) are rejected without rewriting
 their bytes. Repair or remove incompatible files manually.
+
+Local state also records the server-owned `local.identityLocked` boolean.
+It is required in the current development shape: older local JSON without this
+execution-history marker is diagnosed rather than silently treated as unused.
+The public configuration exposes a read-only `identityLocked` policy flag;
+clients cannot write or clear the private marker.
 
 A vanilla, Paper, or Fabric JAR definition can use:
 
@@ -157,7 +206,7 @@ Rootlet executes these as separate process arguments and adds the argument-file
 
 ## Local instance configuration
 
-After Import, Rootlet stores the complete normalized definition and machine-local
+After Create, Rootlet stores the complete normalized definition and machine-local
 selections in `.rootlet/instance.json`. This file is the sole source used by
 readiness checks, Start, and the Instance editor. A successful Start snapshots
 the stop policy so an owned process can still be stopped if local JSON later
@@ -166,10 +215,20 @@ initialized Instance.
 
 The Instance page uses revision tokens to reject stale writes and permits changes
 only while the process is offline. Quick Setup can create local configuration
-without creating a portable manifest. Provider identity, platform, and adopted
-setup inputs are fixed at initialization. Name, memory, arguments and permitted
-runtime settings remain editable; there is no reset, cleanup, platform switch,
-or world conversion operation.
+without creating a portable manifest. **Creating an Instance is not running its
+setup.** Before any setup/execution attempt, its provider, platform, versions,
+launch method and targets remain editable through revision-guarded updates. Choosing a
+different platform or method keeps compatible typed input and never prompts to
+discard it.
+
+Managed/Hook identity is sealed before setup executes, including failed setup
+attempts that may have written files. External JAR/script/executable identity
+is sealed at first execution, not by a no-op Prepare. A definite failure before
+execution restores editability; an uncertain execution result remains sealed.
+Names, memory, arguments and permitted runtime settings remain editable while
+offline afterward. There is no reset, cleanup, used-instance platform switch,
+or world conversion operation, and changing unused configuration never deletes
+or converts existing root files.
 
 The Java runtime selector is deliberately local and is never exported. `Auto`
 chooses a compatible managed runtime first, then runtimes discovered through
@@ -254,10 +313,13 @@ localhost is recommended.
   provider-owned fields/options/diagnostics. It does not initialize, install,
   accept licenses, or start processes; the browser owns navigation order.
 - `POST /api/v1/instance/bootstrap` explicitly adopts `root`, `upload`, or a
-  structured `guided` draft, once only. Changing an unsubmitted kind/platform
-  discards its entire draft; an in-flight submission freezes switching.
+  structured `guided` draft, once only. An in-flight submission freezes switching.
+- `PUT /api/v1/instance/draft` updates an already-created but unused Instance from
+  a structured draft and expected revision. It revalidates provider parameters
+  and adopted inputs without re-importing, installing or clearing root files.
 - `GET/PUT /api/v1/instance/configuration` reads the public common configuration
-  and performs revision-guarded runtime updates, never private-state writes.
+  and performs revision-guarded configuration updates, never private-state
+  writes. Identity changes are accepted only before setup/execution is used.
 - `GET/PUT /api/v1/instance/provider` handles provider-owned operational settings
   with their own revision. `POST /api/v1/instance/actions` invokes only named,
   allowlisted actions of the stored provider, such as `accept-eula`.

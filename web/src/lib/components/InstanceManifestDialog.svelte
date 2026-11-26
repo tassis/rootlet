@@ -1,19 +1,16 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { getContext, onDestroy } from 'svelte';
   import { AlertTriangle, Download, FileUp, RefreshCw, Save, X } from '@lucide/svelte';
   import {
-    bootstrapInstance,
+    previewInstanceImport,
     downloadInstanceExport,
     getInstanceExport,
-    getInstanceConfiguration,
-    getInstance,
     overwriteInstanceExport,
     type InstanceExportPreview,
     type BootstrapConfirmation,
-    type InstanceBootstrapRequest
+    type InstanceImportRequest
   } from '#lib/api/rootlet.ts';
-  import type { ServerStatus } from '#lib/rootlet.ts';
-  import { createDraftSession } from '#lib/onboarding-draft.js';
+  import { serverContextKey, type ServerContext, type ServerStatus } from '#lib/rootlet.ts';
 
   let {
     mode,
@@ -25,15 +22,15 @@
     mode: 'import' | 'export';
     serverStatus: ServerStatus;
     detectedManifest?: boolean;
-    onClose: () => void;
+    onClose: () => Promise<void> | void;
     onSaved: (confirmation?: BootstrapConfirmation) => Promise<void> | void;
   } = $props();
 
   let loading = $state(false);
   let exportSaving = $state(false);
-  const session = createDraftSession({ kind: '' }, (next) => { flow = next; });
-  let flow = $state.raw(session.state);
-  const saving = $derived(exportSaving || flow.status === 'submitting' || flow.status === 'uncertain');
+  const { reviewInstanceImport } = getContext<ServerContext>(serverContextKey);
+  let importLoading = $state(false);
+  const saving = $derived(exportSaving || importLoading);
   let uploadGeneration = 0;
   let mounted = true;
   let error = $state('');
@@ -41,8 +38,8 @@
   let exportPreview = $state.raw<InstanceExportPreview>();
   let confirmOverwrite = $state(false);
   const exampleDeclaration = 'schema_version=1\nkind="minecraft-java"\n[setup]\nmode="managed"\n[minecraft-java]\nversion="1.21.1"\nplatform="vanilla"\n[process.java]\njvm_args=[]\nargs=["nogui"]';
-  const title = $derived(mode === 'export' ? 'Export instance.toml' : 'Initialize from instance.toml');
-  onDestroy(() => { mounted = false; uploadGeneration++; session.dispose(); });
+  const title = $derived(mode === 'export' ? 'Export instance.toml' : 'Import instance.toml');
+  onDestroy(() => { mounted = false; uploadGeneration++; });
 
   function attachDialog(node: HTMLDialogElement) {
     node.showModal();
@@ -77,34 +74,28 @@
     }
   }
 
-  async function readAuthority(): Promise<BootstrapConfirmation | null> {
-    const configuration = await getInstanceConfiguration();
-    if (configuration.state === 'absent' && !configuration.exists) return null;
-    if (configuration.state !== 'valid' || !configuration.exists) throw new Error('Local authority needs attention.');
-    const refreshed = await getInstance().catch(() => undefined);
-    return { configuration, readiness: refreshed?.readiness ?? null };
-  }
-
-  async function completed(confirmation: BootstrapConfirmation | undefined) {
-    if (!confirmation) return;
-    try { await onSaved(confirmation); onClose(); }
-    catch { error = 'Initialization was saved. Refresh instance state; do not initialize again.'; }
-  }
-
-  async function adopt(request: InstanceBootstrapRequest) {
-    uploadGeneration++;
+  async function reviewImport(request: InstanceImportRequest) {
+    const generation = ++uploadGeneration;
+    importLoading = true;
     error = '';
-    await completed(await session.submit(() => bootstrapInstance(request), readAuthority));
+    try {
+      const preview = await previewInstanceImport(request);
+      if (!mounted || generation !== uploadGeneration) return;
+      await onClose();
+      await reviewInstanceImport(preview);
+    } catch (cause) {
+      if (mounted && generation === uploadGeneration) error = cause instanceof Error ? cause.message : 'Unable to read the imported declaration.';
+    } finally { if (mounted && generation === uploadGeneration) importLoading = false; }
   }
 
   async function initialize() {
     if (!content.trim() || saving || serverStatus !== 'offline') return;
-    await adopt({ source: 'upload', content });
+    await reviewImport({ source: 'upload', content });
   }
 
   async function initializeFromRoot() {
     if (!detectedManifest || saving || serverStatus !== 'offline') return;
-    await adopt({ source: 'root' });
+    await reviewImport({ source: 'root' });
   }
 
   async function overwriteExport() {
@@ -131,13 +122,11 @@
 <dialog {@attach attachDialog} aria-labelledby="manifest-dialog-title" oncancel={(event) => { event.preventDefault(); if (!saving) onClose(); }} onclick={(event) => { if (event.target === event.currentTarget && !saving) onClose(); }}>
   <div class="shell">
     <header>
-      <div><span>PORTABLE INSTANCE DECLARATION</span><h2 id="manifest-dialog-title">{title}</h2><p>{mode === 'export' ? 'Export is generated from local authority.' : 'The declaration is adopted once. Later edits use local configuration.'}</p></div>
+      <div><span>PORTABLE INSTANCE DECLARATION</span><h2 id="manifest-dialog-title">{title}</h2><p>{mode === 'export' ? 'Export is generated from local authority.' : 'Load the declaration into Create Instance to review and edit it. Nothing is created until you confirm.'}</p></div>
       <button type="button" aria-label="Close dialog" disabled={saving} onclick={onClose}><X size={17} /></button>
     </header>
     <div class="body">
       {#if error}<div class="message error" role="alert"><AlertTriangle size={16} /><span>{error}</span></div>{/if}
-      {#if flow.error}<div class="message error" role="alert">{flow.error}</div>{/if}
-      {#if flow.status === 'uncertain'}<button type="button" disabled={flow.checkingAuthority} onclick={async () => completed(await session.checkAuthority(readAuthority))}>Check instance state</button>{/if}
       {#if loading}
         <div class="loading" aria-live="polite"><RefreshCw size={18} /> Loading export</div>
       {:else if mode === 'export' && exportPreview}
@@ -155,7 +144,7 @@
       {#if mode === 'export'}
         <button type="button" class="primary" disabled={!exportPreview || !confirmOverwrite || saving || serverStatus !== 'offline'} onclick={overwriteExport}><Save size={14} /> Write instance.toml</button>
       {:else}
-        <button type="button" class="primary" disabled={!content.trim() || saving || serverStatus !== 'offline'} onclick={initialize}><Save size={14} /> Initialize Instance</button>
+        <button type="button" class="primary" disabled={!content.trim() || saving || serverStatus !== 'offline'} onclick={initialize}><FileUp size={14} /> {importLoading ? 'Reading declaration…' : 'Continue to Create Instance'}</button>
       {/if}
     </footer>
   </div>

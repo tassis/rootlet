@@ -38,7 +38,8 @@
     prepareInstance as requestInstancePreparation,
     runServerAction,
     sendServerCommand,
-    type BootstrapConfirmation
+    type BootstrapConfirmation,
+    type InstanceImportPreview
   } from '#lib/api/rootlet.ts';
   import {
     createServerStores,
@@ -74,6 +75,7 @@
   let setupOpen = $state(false);
   let preparationOpen = $state(false);
   let onboardingVersion = $state(0);
+  let onboardingImport = $state.raw<InstanceImportPreview>();
   let logCursor = 0;
   let logGeneration = 0;
   let suppressNextLogReset = false;
@@ -238,6 +240,13 @@
 
   async function initializeInstance() {
     await refreshInstance(true);
+    onboardingImport = undefined;
+    onboardingVersion += 1;
+  }
+
+  async function reviewInstanceImport(preview: InstanceImportPreview) {
+    await refreshInstance(true);
+    onboardingImport = preview;
     onboardingVersion += 1;
   }
 
@@ -247,7 +256,7 @@
     instance.update((current) => ({
       ...current,
       name: configuration.definition?.name ?? current.name,
-      configuration: { state: configuration.state, exists: configuration.exists, revision: configuration.revision, path: configuration.configurationPath, diagnostics: configuration.diagnostics },
+      configuration: { identityLocked: configuration.identityLocked, state: configuration.state, exists: configuration.exists, revision: configuration.revision, path: configuration.configurationPath, diagnostics: configuration.diagnostics },
       driver: { ...current.driver, id: configuration.definition?.kind },
       initialization: { ...current.initialization, state: 'ready' },
       readiness: confirmation.readiness ?? current.readiness
@@ -392,6 +401,7 @@
     refreshAll,
     refreshInstance,
     initializeInstance,
+    reviewInstanceImport,
     confirmInitialization,
     prepareInstance,
     serverAction,
@@ -432,9 +442,11 @@
 
 <svelte:head><title>{$instance.name} | Rootlet</title></svelte:head>
 
+{#if page.url.searchParams.get('action') !== 'import'}
 {#key onboardingVersion}
-  <InstanceOnboarding instance={$instance} runtime={$runtime} loading={$loading} restart={onboardingVersion > 0} onRefresh={refreshInstance} onConfigurationSaved={() => configurationVersion.update((value) => value + 1)} onGuidedInitialized={promptForEula} />
+  <InstanceOnboarding instance={$instance} runtime={$runtime} loading={$loading} restart={onboardingVersion > 0} initialImport={onboardingImport} onRefresh={refreshInstance} onConfigurationSaved={() => configurationVersion.update((value) => value + 1)} onGuidedInitialized={promptForEula} onDraftSaved={confirmInitialization} />
 {/key}
+{/if}
 
 <div class="app-shell">
   <header class="topbar">
@@ -568,7 +580,7 @@
             <div class="card-heading">
               <div><span class="section-label">Configuration checks</span><h2>Setup readiness</h2></div>
               <div class="readiness-heading-actions">
-                {#if !contractReady}<button type="button" class="restart-wizard" aria-label="Restart setup wizard" title="Restart setup wizard from the beginning" disabled={isRunning || $actionPending} onclick={initializeInstance}><ListRestart size={14} /></button>{/if}
+                {#if !contractReady}<button type="button" class="restart-wizard" aria-label="Review Instance definition" title="Review the Instance definition without running setup" disabled={isRunning || $actionPending} onclick={initializeInstance}><ListRestart size={14} /></button>{/if}
                 <span class={['count-badge', { ready: contractReady }]}>{contractReady ? 'READY' : totalChecks > 0 ? `${readyChecks}/${totalChecks}` : '...'}</span>
               </div>
           </div>

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/tassis/rootlet/internal/lifecycle"
@@ -113,13 +114,36 @@ func publicConfiguration(snapshot lifecycle.ConfigurationSnapshot, lookup provid
 // Only the provider's public identity can round-trip through an update request.
 // Preserve canonical private config after comparison; the revision still guards
 // the subsequent operation in lifecycle/serverconfig against a concurrent write.
-func runtimeUpdate(manager *lifecycle.Manager, input lifecycle.ConfigurationUpdate, dependencies ProviderDependencies) (lifecycle.ConfigurationUpdate, error) {
+func runtimeUpdate(ctx context.Context, manager *lifecycle.Manager, input lifecycle.ConfigurationUpdate, dependencies ProviderDependencies) (lifecycle.ConfigurationUpdate, error) {
 	current, err := manager.Configuration()
 	if err != nil {
 		return input, err
 	}
 	if current.Definition == nil {
 		return input, errors.New("instance is not initialized")
+	}
+	if !current.IdentityLocked {
+		requested, err := canonicalJSON(input.Definition.Config)
+		if err != nil {
+			return input, err
+		}
+		stored, err := canonicalJSON(current.Definition.Config)
+		if err != nil {
+			return input, err
+		}
+		changed := input.Definition.Kind != current.Definition.Kind || !bytes.Equal(requested, stored) || !reflect.DeepEqual(input.Definition.Setup, current.Definition.Setup) || input.Definition.Process.Family != current.Definition.Process.Family
+		if changed {
+			draft := provider.OnboardingDraft{Kind: input.Definition.Kind, Name: input.Definition.Name, Config: input.Definition.Config, Setup: &input.Definition.Setup, Process: &input.Definition.Process, StopDeclared: true}
+			if input.Local.Java != nil {
+				draft.RuntimeID = input.Local.Java.Runtime
+			}
+			definition, err := guidedDefinition(ctx, draft, dependencies)
+			if err != nil {
+				return input, err
+			}
+			input.Definition = definition
+		}
+		return input, nil
 	}
 	public, err := publicConfiguration(current, dependencies.Services)
 	if err != nil {

@@ -218,7 +218,7 @@ func TestInstanceAPIDetectsThenExplicitlyImportsRootManifest(t *testing.T) {
 	forbidden := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", minecraft.ConfigurationUpdate{
 		ExpectedExists: true, Revision: current.Revision, Definition: *current.Definition, Local: minecraft.RuntimeConfiguration{Java: current.Local.Java, Setup: current.Local.Setup},
 	})
-	if forbidden.Code != http.StatusConflict {
+	if forbidden.Code != http.StatusBadRequest {
 		t.Fatalf("identity PUT = %d/%s", forbidden.Code, forbidden.Body.String())
 	}
 }
@@ -256,6 +256,9 @@ func TestInstanceAPIExposesPendingVanillaDeploymentWithoutProviderURL(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	manager.Game.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return appResponse(http.StatusOK, "application/json", `{"latest":{"release":"1.21.4"},"versions":[{"id":"1.21.4","type":"release"},{"id":"1.21.1","type":"release"}]}`), nil
+	}))})
 	handler, err := New(manager, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -298,13 +301,13 @@ args=["nogui"]
 	}
 	updatedConfiguration.Definition.Config = json.RawMessage(`{"version":"1.21.4","platform":"vanilla","platformVersion":null}`)
 	identityChange := performJSONRequest(t, handler, http.MethodPut, "/api/v1/instance/configuration", publicConfigurationUpdate(updatedConfiguration))
-	if identityChange.Code != http.StatusConflict || !strings.Contains(identityChange.Body.String(), "identity is fixed") {
+	if identityChange.Code != http.StatusOK || !strings.Contains(identityChange.Body.String(), `"identityLocked":false`) {
 		t.Fatalf("incomplete managed identity PUT = %d/%s", identityChange.Code, identityChange.Body.String())
 	}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/instance", nil))
 	body := response.Body.String()
-	if response.Code != http.StatusOK || !strings.Contains(body, `"deployment":{"state":"pending","mode":"managed","platform":"vanilla","version":"1.21.1"`) {
+	if response.Code != http.StatusOK || !strings.Contains(body, `"deployment":{"state":"pending","mode":"managed","platform":"vanilla","version":"1.21.4"`) {
 		t.Fatalf("GET instance = %d/%s", response.Code, body)
 	}
 	if strings.Contains(body, "providerArtifact") || strings.Contains(body, "piston-") || strings.Contains(body, `"url":`) {

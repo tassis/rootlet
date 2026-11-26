@@ -43,6 +43,12 @@ func choices(values []string) []provider.Option {
 	return result
 }
 
+func (w *Wizard) DescribeDeclaration(ctx context.Context, draft provider.OnboardingDraft) (provider.OnboardingDescription, error) {
+	declaration := *w
+	declaration.catalog = nil
+	return declaration.Describe(ctx, draft)
+}
+
 func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (provider.OnboardingDescription, error) {
 	result := provider.OnboardingDescription{Groups: []provider.FieldGroup{}, MissingParameters: []string{}, Diagnostics: provider.RuntimeDiagnostics(draft)}
 	if draft.Kind != DriverID {
@@ -63,7 +69,11 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 		result.MissingParameters = append(result.MissingParameters, "config.platform")
 	}
 	managed := draft.Setup != nil && draft.Setup.Mode == server.SetupManaged
+	if managed {
+		fields[0].SuggestedValue = jsonValue("vanilla")
+	}
 	var versions []string
+	var latestRelease string
 	loaderVersions := []string{}
 	if managed && config.Platform != "" {
 		var maintained struct {
@@ -81,6 +91,7 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 				}
 				status.Message = ""
 				versions = append([]string{}, catalog.Versions...)
+				latestRelease = catalog.LatestRelease
 				if byVersion, ok := maintained.Platforms[config.Platform]; ok {
 					versions = []string{}
 					for _, version := range maintained.Minecraft {
@@ -100,6 +111,12 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 		versionField := provider.Field{Key: "config.version", Label: "Game version", Type: provider.FieldSelect, Required: true, Options: choices(versions), OptionsStatus: provider.OptionsReady}
 		if status.State == provider.CatalogUnavailable {
 			versionField.OptionsStatus = provider.OptionsUnavailable
+		} else if len(versions) > 0 {
+			recommended := versions[0]
+			if slices.Contains(versions, latestRelease) {
+				recommended = latestRelease
+			}
+			versionField.SuggestedValue = jsonValue(recommended)
 		}
 		fields = append(fields, versionField)
 		if config.Version == "" {
@@ -116,6 +133,9 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 			} else if status.State == provider.CatalogUnavailable {
 				field.OptionsStatus = provider.OptionsUnavailable
 			}
+			if field.OptionsStatus == provider.OptionsReady && len(loaderVersions) > 0 {
+				field.SuggestedValue = jsonValue(loaderVersions[0])
+			}
 			fields = append(fields, field)
 			if config.PlatformVersion == nil {
 				result.MissingParameters = append(result.MissingParameters, "config.platformVersion")
@@ -124,14 +144,51 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 			}
 		}
 	}
-	result.Groups = append(result.Groups, provider.FieldGroup{ID: "game", Label: "Game", Fields: fields}, provider.FieldGroup{ID: "runtime", Label: "Runtime", Fields: []provider.Field{
-		{Key: "name", Label: "Name", Type: provider.FieldText},
-		{Key: "runtimeId", Label: "Runtime", Type: provider.FieldText, SuggestedValue: jsonValue("auto")},
-		{Key: "process.java.initialHeap", Label: "Initial memory", Type: provider.FieldText},
-		{Key: "process.java.maximumHeap", Label: "Maximum memory", Type: provider.FieldText},
-		{Key: "process.java.jvmArgs", Label: "JVM arguments", Type: provider.FieldArgv},
-		{Key: "process.java.args", Label: "Server arguments", Type: provider.FieldArgv, SuggestedValue: jsonValue([]string{"nogui"})},
-	}})
+	if !managed && (config.Version != "" || config.PlatformVersion != nil) {
+		// Retained metadata from a managed choice must remain editable when an
+		// external wrapper is chosen, including partially cleared version pairs.
+		fields = append(fields, provider.Field{Key: "config.version", Label: "Game version (optional)", Type: provider.FieldText})
+		if config.Platform != "vanilla" {
+			fields = append(fields, provider.Field{Key: "config.platformVersion", Label: "Loader version (optional)", Type: provider.FieldText})
+		}
+	}
+	runtimeFields := []provider.Field{{Key: "name", Label: "Name", Type: provider.FieldText}}
+	if managed {
+		runtimeFields[0].SuggestedValue = jsonValue("Minecraft Server")
+	}
+	if draft.Process != nil {
+		switch draft.Process.Family {
+		case server.FamilyJava:
+			runtimeFields = append(runtimeFields,
+				provider.Field{Key: "runtimeId", Label: "Runtime", Type: provider.FieldText, SuggestedValue: jsonValue("auto")},
+				provider.Field{Key: "process.java.initialHeap", Label: "Initial memory", Type: provider.FieldText},
+				provider.Field{Key: "process.java.maximumHeap", Label: "Maximum memory", Type: provider.FieldText},
+				provider.Field{Key: "process.java.jvmArgs", Label: "JVM arguments", Type: provider.FieldArgv},
+				provider.Field{Key: "process.java.args", Label: "Server arguments", Type: provider.FieldArgv, SuggestedValue: jsonValue([]string{"nogui"})})
+			if !managed {
+				runtimeFields = append(runtimeFields, provider.Field{Key: "process.java.jar", Label: "JAR path", Type: provider.FieldText})
+			} else {
+				for i := range runtimeFields {
+					switch runtimeFields[i].Key {
+					case "process.java.initialHeap":
+						runtimeFields[i].SuggestedValue = jsonValue("1G")
+					case "process.java.maximumHeap":
+						runtimeFields[i].SuggestedValue = jsonValue("4G")
+					}
+				}
+			}
+		case server.FamilyScript:
+			runtimeFields = append(runtimeFields,
+				provider.Field{Key: "process.script.unix", Label: "Unix script", Type: provider.FieldText},
+				provider.Field{Key: "process.script.windows", Label: "Windows script", Type: provider.FieldText},
+				provider.Field{Key: "process.script.args", Label: "Script arguments", Type: provider.FieldArgv})
+		case server.FamilyExec:
+			runtimeFields = append(runtimeFields,
+				provider.Field{Key: "process.exec.command", Label: "Executable", Type: provider.FieldText, Required: true},
+				provider.Field{Key: "process.exec.args", Label: "Arguments", Type: provider.FieldArgv})
+		}
+	}
+	result.Groups = append(result.Groups, provider.FieldGroup{ID: "game", Label: "Game", Fields: fields}, provider.FieldGroup{ID: "runtime", Label: "Runtime", Fields: runtimeFields})
 	if draft.Process == nil {
 		result.MissingParameters = append(result.MissingParameters, "process")
 	}

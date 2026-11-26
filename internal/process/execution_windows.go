@@ -63,7 +63,13 @@ func configurePreparationProcess(command *exec.Cmd) {
 	command.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createSuspended}
 }
 
-func attachPreparationProcess(command *exec.Cmd) (preparationProcess, error) {
+func attachPreparationProcess(command *exec.Cmd) (owner preparationProcess, resultErr error) {
+	mayHaveResumed := false
+	defer func() {
+		if resultErr != nil {
+			resultErr = &StartError{Executed: mayHaveResumed, Cause: resultErr}
+		}
+	}()
 	job, _, createErr := createJobObjectW.Call(0, 0)
 	if job == 0 {
 		return preparationProcess{}, fmt.Errorf("CreateJobObjectW: %w", createErr)
@@ -83,6 +89,7 @@ func attachPreparationProcess(command *exec.Cmd) (preparationProcess, error) {
 			operationErr = fmt.Errorf("AssignProcessToJobObject: %w", assignErr)
 			return
 		}
+		mayHaveResumed = true
 		status, _, _ := ntResumeProcess.Call(process)
 		if status != 0 {
 			operationErr = fmt.Errorf("NtResumeProcess returned status 0x%x", status)

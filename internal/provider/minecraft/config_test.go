@@ -154,3 +154,96 @@ func TestWizardCollectsParametersWithoutStepStateOrSideEffects(t *testing.T) {
 		t.Fatalf("unavailable describe = %#v, %v", result, err)
 	}
 }
+
+func TestMinecraftExternalDeploymentKeepsGameWithoutRequiringDirectJava(t *testing.T) {
+	path, jar, major := "run.sh", "server.jar", 21
+	processes := map[string]server.Process{
+		"script": {Family: server.FamilyScript, Script: &server.ScriptProcess{Unix: &path, Args: []string{}}, Stop: server.StopPolicy{Method: "kill"}},
+		"exec":   {Family: server.FamilyExec, Exec: &server.ExecProcess{Command: "cat", Args: []string{}}, Stop: server.StopPolicy{Method: "kill"}},
+		"jar":    {Family: server.FamilyJava, Java: &server.JavaProcess{Mode: "jar", Jar: &jar, MinimumVersion: &major, JVMArgs: []string{}, Args: []string{}}, Stop: server.StopPolicy{Method: "kill"}},
+	}
+	for name, process := range processes {
+		t.Run(name, func(t *testing.T) {
+			definition := codecDefinition()
+			definition.Setup = server.Setup{Mode: server.SetupExternal, External: &server.ExternalSetup{}}
+			definition.Process, definition.Config = process, jsonValue(Config{Platform: "vanilla"})
+			catalog := &wizardCatalog{}
+			wizard := NewWizard(catalog)
+			draft := provider.OnboardingDraft{Kind: DriverID, Setup: &definition.Setup, Process: &definition.Process, Config: definition.Config, StopDeclared: true}
+			result, err := wizard.Describe(context.Background(), draft)
+			if err != nil || !result.CanSubmit || catalog.calls != 0 {
+				t.Fatalf("external describe = %#v/%v, catalog=%d", result, err, catalog.calls)
+			}
+			if name != "jar" {
+				for _, group := range result.Groups {
+					for _, field := range group.Fields {
+						if field.Key == "runtimeId" || strings.HasPrefix(field.Key, "process.java.") {
+							t.Fatalf("non-Java deployment requires direct Java field %s", field.Key)
+						}
+					}
+				}
+				draft.RuntimeID = "auto"
+				invalid, err := wizard.Describe(context.Background(), draft)
+				if err != nil || invalid.CanSubmit {
+					t.Fatal("inactive direct Java selection was accepted", err)
+				}
+				definition.Setup = server.Setup{Mode: server.SetupManaged, Managed: &server.ManagedSetup{}}
+				definition.Config = jsonValue(Config{Platform: "vanilla", Version: "1.21.1"})
+				if _, diagnostics := NewCodec().Normalize(codecSnapshot(t, definition)); len(diagnostics) == 0 {
+					t.Fatal("managed installation accepted non-Java process")
+				}
+			}
+		})
+	}
+}
+
+func TestManagedSuggestionsUseAvailableCatalogWithoutChangingDraft(t *testing.T) {
+	catalog := &wizardCatalog{}
+	wizard := NewWizard(catalog)
+	definition := codecDefinition()
+	definition.Config = jsonValue(Config{})
+	draft := provider.OnboardingDraft{Kind: DriverID, Setup: &definition.Setup, Process: &definition.Process, Config: definition.Config}
+	fields := func(result provider.OnboardingDescription) map[string]provider.Field {
+		values := map[string]provider.Field{}
+		for _, group := range result.Groups {
+			for _, field := range group.Fields {
+				values[field.Key] = field
+			}
+		}
+		return values
+	}
+	before := string(jsonValue(draft))
+	initial, err := wizard.Describe(context.Background(), draft)
+	if err != nil || catalog.calls != 0 {
+		t.Fatalf("initial recommendations queried catalog prematurely: %v/%d", err, catalog.calls)
+	}
+	values := fields(initial)
+	for key, want := range map[string]string{"name": "Minecraft Server", "config.platform": "vanilla", "runtimeId": "auto", "process.java.initialHeap": "1G", "process.java.maximumHeap": "4G"} {
+		if string(values[key].SuggestedValue) != string(jsonValue(want)) {
+			t.Fatalf("%s suggestion = %s", key, values[key].SuggestedValue)
+		}
+	}
+	if string(values["process.java.args"].SuggestedValue) != `["nogui"]` {
+		t.Fatal("no recommended headless server arguments")
+	}
+	if string(jsonValue(draft)) != before {
+		t.Fatal("Describe applied recommendations to client input")
+	}
+	draft.Config = jsonValue(Config{Platform: "vanilla"})
+	result, err := wizard.Describe(context.Background(), draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := fields(result)["config.version"]
+	if string(version.SuggestedValue) != `"1.21.1"` || len(version.Options) == 0 || string(version.Options[0].Value) != string(version.SuggestedValue) {
+		t.Fatalf("version recommendation not from available options: %#v", version)
+	}
+	catalog.err = errors.New("upstream unavailable")
+	unavailable, err := wizard.Describe(context.Background(), draft)
+	if err != nil || len(fields(unavailable)["config.version"].SuggestedValue) != 0 {
+		t.Fatal("unavailable catalog invented a version", err)
+	}
+	if unavailable.CanSubmit {
+		t.Fatal("recommendations bypassed submit validation")
+	}
+}

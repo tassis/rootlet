@@ -314,7 +314,7 @@ func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
 	if state.launchError != nil {
 		return fmt.Errorf("resolve instance launch: %w", state.launchError)
 	}
-	if err := m.instanceStore.ValidateUpdate(adopted.Document.Definition, state.document.Definition); err != nil {
+	if err := m.instanceStore.ValidateUsedUpdate(adopted.Document.Definition, state.document.Definition); err != nil {
 		return fmt.Errorf("instance identity changed during preparation: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -329,8 +329,17 @@ func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
 		return fmt.Errorf("start cancelled after final staging: %w", err)
 	}
 	previousLogs := m.logs.reset()
+	reservation, err := m.instanceIO.ReserveLaunch(state.configuration)
+	if err != nil {
+		closeStagedInputs(stagedTargets)
+		m.logs.restore(previousLogs)
+		return err
+	}
 	cmd, err := ownedprocess.Start(stagedLaunch.Spec, m.logs)
 	if err != nil {
+		if !ownedprocess.MayHaveExecuted(err) {
+			err = errors.Join(err, reservation.CancelUnexecuted())
+		}
 		closeStagedInputs(stagedTargets)
 		m.logs.restore(previousLogs)
 		return err
@@ -392,6 +401,16 @@ func (m *Manager) finishPreparation() {
 
 func (m *Manager) runPreparation(ctx context.Context, document instanceconfig.Document, state instanceconfig.State) error {
 	m.clearPreparationError()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if document.Definition.Setup.Mode != rootletinstance.SetupExternal {
+		var err error
+		document, state, err = m.instanceIO.LockIdentity(state)
+		if err != nil {
+			return err
+		}
+	}
 	if _, _, err := m.prepareInstance(ctx, document, state); err != nil {
 		services, _ := m.servicesFor(document.Definition.Kind)
 		m.mu.Lock()

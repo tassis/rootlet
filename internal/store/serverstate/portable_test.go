@@ -108,3 +108,40 @@ func TestAdoptionRevalidatesPortableSource(t *testing.T) {
 		t.Fatalf("changed source created local authority: %v", err)
 	}
 }
+
+func TestReviewedImportRevalidatesSourceAndSetupInputsDuringCreate(t *testing.T) {
+	for _, changeSetup := range []bool{false, true} {
+		t.Run(map[bool]string{false: "manifest", true: "hook input"}[changeSetup], func(t *testing.T) {
+			store := mustNewStore(t, t.TempDir())
+			portable := NewPortable(store)
+			source := "schema_version=1\nkind=\"generic-server\"\n[setup]\nmode=\"hook\"\nunix=\"setup.sh\"\nargs=[]\ntimeout_seconds=60\n[process.exec]\ncommand=\"server\"\nargs=[]\n[process.stop]\nmethod=\"kill\"\n"
+			setup := filepath.Join(store.root, "setup.sh")
+			if err := os.WriteFile(setup, []byte("first"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(portable.manifestPath, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			preview, err := portable.PreviewImport(BootstrapRequest{Source: BootstrapSourceRoot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			portable.beforeAdoptionVerification = func() {
+				path, content := portable.manifestPath, source+"\n# changed during adoption\n"
+				if changeSetup {
+					path, content = setup, "second"
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = portable.Bootstrap(BootstrapRequest{Source: BootstrapSourceGuided, Definition: &preview.Definition, ManifestRevision: *preview.ManifestRevision})
+			if !errors.Is(err, ErrConflict) {
+				t.Fatalf("reviewed import ignored concurrent input change: %v", err)
+			}
+			if _, _, err := store.Load(); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("conflicting review created authority: %v", err)
+			}
+		})
+	}
+}

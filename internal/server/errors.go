@@ -7,7 +7,7 @@ import (
 
 var (
 	ErrProviderArtifactConflict = errors.New("managed provider artifact differs from the locked local artifact")
-	ErrIdentityImmutable        = errors.New("instance identity cannot be changed after initialization")
+	ErrIdentityImmutable        = errors.New("instance identity cannot be changed after setup or execution starts")
 	ErrSetupIncomplete          = errors.New("instance setup is incomplete")
 	ErrUnsupportedCapability    = errors.New("instance capability is not supported")
 	ErrOperationInProgress      = errors.New("instance operation is in progress")

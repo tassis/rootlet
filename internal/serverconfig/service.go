@@ -38,9 +38,6 @@ func (s *Service) Update(request UpdateRequest) (serverstate.Document, serversta
 	if !state.Equal(request.Expected) {
 		return serverstate.Document{}, state, &serverstate.ConflictError{Path: s.store.Path(), Expected: request.Expected, Current: state}
 	}
-	if err := s.store.ValidateUpdate(current.Definition, request.Definition); err != nil {
-		return serverstate.Document{}, state, err
-	}
 	if !localSetupUpdateAllowed(current.Local.Setup, request.Local.Setup) {
 		return serverstate.Document{}, state, server.ErrIdentityImmutable
 	}
@@ -49,6 +46,17 @@ func (s *Service) Update(request UpdateRequest) (serverstate.Document, serversta
 		return serverstate.Document{}, state, server.ErrIdentityImmutable
 	}
 	request.Local.ProviderState = current.Local.ProviderState
+	request.Local.IdentityLocked = current.Local.IdentityLocked
+	if !current.Local.IdentityInUse() {
+		runtimeID := ""
+		if request.Local.Java != nil {
+			runtimeID = request.Local.Java.Runtime
+		}
+		return s.Portable.UpdateDraft(request.Definition, request.Expected, runtimeID)
+	}
+	if err := s.store.ValidateUsedUpdate(current.Definition, request.Definition); err != nil {
+		return serverstate.Document{}, state, err
+	}
 	document := serverstate.Document{FormatVersion: serverstate.FormatVersion, Definition: request.Definition, Local: request.Local}
 	next, err := s.store.Save(document, request.Expected)
 	return document, next, err

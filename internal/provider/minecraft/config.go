@@ -102,10 +102,10 @@ func (c *Codec) normalize(definition server.ProviderDefinition, input server.Def
 	if definition.Kind != DriverID {
 		diagnostics = append(diagnostics, configDiagnostic(server.DiagnosticUnsupportedCombination, "kind", "This codec does not support the selected kind."))
 	}
-	if definition.Process.Family != server.FamilyJava || definition.Process.Java == nil {
-		diagnostics = append(diagnostics, configDiagnostic(server.DiagnosticUnsupportedCombination, "process", "This game requires a Java process."))
-	}
 	managed := definition.Setup.Mode == server.SetupManaged
+	if managed && (definition.Process.Family != server.FamilyJava || definition.Process.Java == nil) {
+		diagnostics = append(diagnostics, configDiagnostic(server.DiagnosticUnsupportedCombination, "process", "Managed preparation requires a direct Java process."))
+	}
 	if managed && config.Version == "" {
 		diagnostics = append(diagnostics, configDiagnostic(server.DiagnosticMissingField, "config.version", "A game version is required."))
 	}

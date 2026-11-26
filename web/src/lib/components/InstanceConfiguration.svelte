@@ -14,6 +14,8 @@
     type JavaRuntimeDescriptor
   } from '#lib/api/rootlet.ts';
   import type { Instance, InstanceDefinition, InstanceLocalState, ServerStatus } from '#lib/rootlet.ts';
+  import { getContext } from 'svelte';
+  import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
   import { minecraftIdentity } from '#lib/providers/minecraft.ts';
 
   type EditorSection = 'identity' | 'launch';
@@ -47,13 +49,10 @@
   const dirty = $derived(Boolean(definition && local && baseline && snapshot() !== baseline));
   const managed = $derived(definition?.setup.mode === 'managed');
   const gameConfig = $derived(minecraftIdentity(definition));
+  const { initializeInstance } = getContext<ServerContext>(serverContextKey);
   const runtimePolicy = $derived(local?.java?.runtime ?? 'auto');
   const editorTitle = $derived(requestedSection === 'identity' ? 'Edit Instance name' : 'Edit execution');
   const externallyChanged = $derived(Boolean(document?.revision && instance.configuration.revision && document.revision !== instance.configuration.revision));
-  const javaVersionError = $derived.by(() => {
-    if (!definition || managed || definition.process.family !== 'java' || definition.process.java.mode !== 'jar') return '';
-    return definition.process.java.minimumVersion && definition.process.java.minimumVersion > 0 ? '' : 'Enter the Java major required by this server JAR.';
-  });
 
   onDestroy(() => onDirtyChange(false));
   afterNavigate(({ from, to }) => {
@@ -141,11 +140,11 @@
     }
   }
 
-  function updateJava(field: 'minimumVersion' | 'initialHeap' | 'maximumHeap' | 'jar' | 'unixArgsFile' | 'windowsArgsFile', value: string | number | null) {
+  function updateJava(field: 'initialHeap' | 'maximumHeap' | 'jar' | 'unixArgsFile' | 'windowsArgsFile', value: string | null) {
+    if (document?.identityLocked && ['jar', 'unixArgsFile', 'windowsArgsFile'].includes(field)) return;
     const java = definition?.process.family === 'java' ? definition.process.java : undefined;
     if (!java) return;
-    if (field === 'minimumVersion') java.minimumVersion = typeof value === 'number' ? value : null;
-    else java[field] = typeof value === 'string' && value ? value : null;
+    java[field] = value || null;
   }
 
   function changeStop(method: 'stdin' | 'terminate' | 'kill') {
@@ -180,10 +179,6 @@
       error = `Fix the command-line arguments before saving. ${args.error || jvmArgs.error}`;
       return;
     }
-    if (javaVersionError) {
-      error = javaVersionError;
-      return;
-    }
     setProcessArgs(definition, args.args);
     if (definition.process.family === 'java') definition.process.java.jvmArgs = jvmArgs.args!;
     saving = true;
@@ -201,14 +196,12 @@
 
   function attachDialog(node: HTMLDialogElement) {
     node.showModal();
-    if (managed) {
-      const javaVersionInput = Array.from(node.querySelectorAll('label'))
-        .find((label) => label.firstChild?.textContent?.trim() === 'Java version')
-        ?.querySelector('input');
-      if (javaVersionInput) {
-        javaVersionInput.readOnly = true;
-        javaVersionInput.setAttribute('aria-readonly', 'true');
-        javaVersionInput.title = 'Managed setup owns the required Java version.';
+    if (document?.identityLocked) {
+      for (const label of node.querySelectorAll('label')) {
+        const title = label.firstChild?.textContent?.trim() ?? '';
+        const target = /server jar|script|(?:argument|args).?file/i.test(title) || label.closest('section')?.querySelector('h3')?.textContent === 'Executable target';
+        const input = label.querySelector('input');
+        if (target && input) { input.readOnly = true; input.title = 'The launch target is fixed after setup or execution starts.'; }
       }
     }
     return () => node.close();
@@ -224,7 +217,7 @@
     if (document) applyDocument(document);
     void goto('/instance', { replaceState: true });
   }
-  function closeManifestDialog() { void goto('/instance', { replaceState: true }); }
+  function closeManifestDialog() { return goto('/instance', { replace: true }); }
   function reloadExternalConfiguration() {
     if (dirty && !window.confirm('Discard this draft and load the externally changed configuration?')) return;
     void load();
@@ -243,7 +236,7 @@
       <h2>Launch contract</h2>
       <p>{loading ? 'Loading configuration' : document?.state === 'error' || error ? 'Configuration needs attention' : dirty ? 'Unsaved changes' : 'Changes are saved'}</p>
     </div>
-    <div class="instance-actions">{#if document?.state === 'valid'}<button type="button" onclick={() => openAction('export')}><Download size={14} /> Export</button>{/if}</div>
+    <div class="instance-actions">{#if document?.state === 'valid'}{#if !document.identityLocked}<button type="button" disabled={serverStatus !== 'offline'} onclick={initializeInstance}>Edit Instance setup</button>{/if}<button type="button" onclick={() => openAction('export')}><Download size={14} /> Export</button>{/if}</div>
   </header>
 
   <section class="instance-scroll">
@@ -298,7 +291,10 @@
               {#each instance.launch.warnings as warning (warning)}<div class="launch-warning"><AlertTriangle size={14} /><span>{warning}</span></div>{/each}
               <section class="editor-card"><h3>Server arguments</h3><label>Arguments<textarea rows="3" bind:value={argsText} placeholder='nogui --name "My server"'></textarea><small>Separate arguments with spaces. Wrap values containing spaces in quotes.</small></label></section>
               {#if definition.process.family === 'java'}
-                <section class="editor-card"><div class="editor-card-heading"><h3>Java environment</h3><button type="button" disabled={runtimeScanning} onclick={refreshJavaRuntimes}><span class:spin={runtimeScanning}><RefreshCw size={13} /></span> {runtimeScanning ? 'Scanning' : 'Refresh'}</button></div><div class="form-grid"><label>Local runtime<select bind:value={local!.java!.runtime}><option value="auto">Match declared Java version</option>{#if local!.java!.runtime !== 'auto' && !runtimes.some((runtime) => runtime.id === local!.java!.runtime)}<option value={local!.java!.runtime}>Selected runtime · unavailable</option>{/if}{#each runtimes as runtime (runtime.id)}<option value={runtime.id} disabled={!runtime.valid}>{runtime.displayName}{runtime.valid ? ` · Java ${runtime.major ?? '?'}` : ' · unavailable'}</option>{/each}</select></label><label>Java version<input type="number" min="1" required={!managed && definition.process.java.mode === 'jar'} value={definition.process.java.minimumVersion ?? ''} placeholder={managed ? 'Resolved by provider' : '21'} oninput={(event) => updateJava('minimumVersion', event.currentTarget.valueAsNumber || null)} />{#if javaVersionError}<small class="field-error">{javaVersionError}</small>{/if}</label><label>Initial heap<input value={definition.process.java.initialHeap ?? ''} placeholder="1G" oninput={(event) => updateJava('initialHeap', event.currentTarget.value)} /></label><label>Maximum heap<input value={definition.process.java.maximumHeap ?? ''} placeholder="4G" oninput={(event) => updateJava('maximumHeap', event.currentTarget.value)} /></label>{#if !managed && definition.process.java.mode === 'jar'}<label class="wide">Server JAR<input value={definition.process.java.jar ?? ''} oninput={(event) => updateJava('jar', event.currentTarget.value)} /></label>{/if}<label class="wide">JVM arguments<textarea rows="3" bind:value={jvmArgsText} placeholder='-XX:+UseG1GC -Dlabel="My server"'></textarea><small>These values are passed directly to Java before the memory and server arguments.</small></label></div></section>
+                <section class="editor-card"><div class="editor-card-heading"><h3>Java environment</h3><button type="button" disabled={runtimeScanning} onclick={refreshJavaRuntimes}><span class:spin={runtimeScanning}><RefreshCw size={13} /></span> {runtimeScanning ? 'Scanning' : 'Refresh'}</button></div><div class="form-grid">
+                  <label>Local runtime<select bind:value={local!.java!.runtime}><option value="auto">Match declared Java version</option>{#if local!.java!.runtime !== 'auto' && !runtimes.some((runtime) => runtime.id === local!.java!.runtime)}<option value={local!.java!.runtime}>Selected runtime · unavailable</option>{/if}{#each runtimes as runtime (runtime.id)}<option value={runtime.id} disabled={!runtime.valid}>{runtime.displayName}{runtime.valid ? ` · Java ${runtime.major ?? '?'}` : ' · unavailable'}</option>{/each}</select></label>
+                  <label>Initial heap<input value={definition.process.java.initialHeap ?? ''} placeholder="1G" oninput={(event) => updateJava('initialHeap', event.currentTarget.value)} /></label><label>Maximum heap<input value={definition.process.java.maximumHeap ?? ''} placeholder="4G" oninput={(event) => updateJava('maximumHeap', event.currentTarget.value)} /></label>{#if !managed && definition.process.java.mode === 'jar'}<label class="wide">Server JAR<input value={definition.process.java.jar ?? ''} oninput={(event) => updateJava('jar', event.currentTarget.value)} /></label>{/if}<label class="wide">JVM arguments<textarea rows="3" bind:value={jvmArgsText} placeholder='-XX:+UseG1GC -Dlabel="My server"'></textarea><small>These values are passed directly to Java before the memory and server arguments.</small></label>
+                </div></section>
               {:else if definition.process.family === 'script'}<section class="editor-card"><h3>Script targets</h3><div class="form-grid"><label>Unix script<input bind:value={definition.process.script.unix} /></label><label>Windows script<input bind:value={definition.process.script.windows} /></label></div></section>
               {:else}<section class="editor-card"><h3>Executable target</h3><label>Command<input bind:value={definition.process.exec.command} /></label></section>
               {/if}
@@ -306,7 +302,7 @@
             {/if}
           </fieldset>
         </div>
-        <footer><button type="button" disabled={saving} onclick={() => closeEditor()}>Cancel</button><button type="submit" class="primary" disabled={!dirty || saving || externallyChanged || Boolean(javaVersionError) || serverStatus !== 'offline'}><Save size={15} /> {saving ? 'Saving…' : 'Save changes'}</button></footer>
+        <footer><button type="button" disabled={saving} onclick={() => closeEditor()}>Cancel</button><button type="submit" class="primary" disabled={!dirty || saving || externallyChanged || serverStatus !== 'offline'}><Save size={15} /> {saving ? 'Saving…' : 'Save changes'}</button></footer>
       </form>
     </div>
   </dialog>
@@ -332,7 +328,6 @@
   .summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: var(--line); } .summary-grid > div { display: grid; gap: 4px; min-width: 0; padding: 10px; background: var(--surface-soft); } .summary-grid span { color: var(--muted); font-size: .61rem; letter-spacing: .06em; text-transform: uppercase; } .summary-grid strong { overflow: hidden; font-size: .72rem; text-overflow: ellipsis; white-space: nowrap; } .summary-grid .wide { grid-column: 1 / -1; }
   .execution-card { gap: 0; } .execution-card > .card-heading { padding-bottom: 14px; } .contract-block { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); } .shutdown-block { margin-top: 14px; } .contract-block-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; } .contract-block-heading span { color: var(--muted); font-size: .64rem; font-weight: 800; letter-spacing: .09em; text-transform: uppercase; } .contract-block-heading strong { font-size: .72rem; text-transform: capitalize; }
   .launch-warning { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid #d7a84b45; border-radius: 8px; background: #d7a84b10; color: #d7a84b; font-size: .7rem; line-height: 1.45; }
-  .field-error { color: var(--danger); font-size: .68rem; line-height: 1.4; }
   .command { display: block; padding: 10px; overflow: hidden; border-radius: 8px; background: #080b0f; color: #a8b8c7; font: .69rem/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
   .editor-dialog { width: min(820px, calc(100vw - 28px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-strong); border-radius: 15px; background: var(--surface); color: var(--text); box-shadow: 0 24px 90px #000c; } .editor-dialog::backdrop { background: #06080ddd; backdrop-filter: blur(6px); }
   .identity-dialog { width: min(460px, calc(100vw - 28px)); }

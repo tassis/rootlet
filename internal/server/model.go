@@ -179,9 +179,22 @@ type StopPolicy struct {
 }
 
 type LocalState struct {
-	Java          *JavaLocalState `json:"java"`
-	Setup         LocalSetup      `json:"setup"`
-	ProviderState json.RawMessage `json:"providerState"`
+	IdentityLocked bool            `json:"identityLocked"`
+	Java           *JavaLocalState `json:"java"`
+	Setup          LocalSetup      `json:"setup"`
+	ProviderState  json.RawMessage `json:"providerState"`
+}
+
+// Setup attempts and actual execution are durable boundaries, not creation.
+// Existing preparation authority is conservatively treated as used as well.
+func (l LocalState) IdentityInUse() bool {
+	if l.IdentityLocked {
+		return true
+	}
+	if m := l.Setup.Managed; m != nil && (m.Completed || m.GeneratedLaunch != nil || m.InstallerInput.ProviderArtifact != nil) {
+		return true
+	}
+	return l.Setup.Hook != nil && l.Setup.Hook.CompletedFingerprint != nil
 }
 
 type JavaLocalState struct {
