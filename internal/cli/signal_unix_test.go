@@ -8,18 +8,32 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/tassis/rootlet/internal/store/serverstate"
 )
+
+type signalOutput struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (o *signalOutput) Write(data []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buffer.Write(data)
+}
+func (o *signalOutput) String() string { o.mu.Lock(); defer o.mu.Unlock(); return o.buffer.String() }
 
 // Opt-in actual compiled Rootlet process, not the Go test helper process.
 func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
@@ -47,7 +61,7 @@ func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			command := exec.Command(binary, "--root", root, "--listen", "127.0.0.1:0")
-			var stderr bytes.Buffer
+			var stderr signalOutput
 			command.Stderr = &stderr
 			output, err := command.StdoutPipe()
 			if err != nil {
@@ -93,7 +107,10 @@ func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("Rootlet not ready")
 			}
-			request := func(method, path string, body any) *http.Response {
+			transport := &http.Transport{Proxy: nil}
+			client := &http.Client{Transport: transport}
+			defer transport.CloseIdleConnections()
+			request := func(method, path string, body any) []byte {
 				t.Helper()
 				var data []byte
 				if body != nil {
@@ -104,7 +121,7 @@ func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
 					}
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				t.Cleanup(cancel)
+				defer cancel()
 				req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(data))
 				if err != nil {
 					t.Fatal(err)
@@ -112,22 +129,26 @@ func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
 				if body != nil {
 					req.Header.Set("Content-Type", "application/json")
 				}
-				response, err := http.DefaultClient.Do(req)
+				response, err := client.Do(req)
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { response.Body.Close() })
+				data, readErr := io.ReadAll(response.Body)
+				closeErr := response.Body.Close()
+				if readErr != nil || closeErr != nil {
+					t.Fatalf("response completion=%v %v", readErr, closeErr)
+				}
 				if response.StatusCode != 200 {
 					t.Fatalf("%s %s status=%d", method, path, response.StatusCode)
 				}
-				return response
+				return data
 			}
-			request(http.MethodPost, "/api/v1/instance/bootstrap", serverstate.BootstrapRequest{Source: serverstate.BootstrapSourceUpload, Content: "schema_version=1\nkind=\"generic-server\"\n[setup]\nmode=\"external\"\n[process.exec]\ncommand=\"sh\"\nargs=[\"fixture.sh\"]\n[process.stop]\nmethod=\"stdin\"\ncommand=\"quit\"\ntimeout_seconds=1\n"}).Body.Close()
-			request(http.MethodPost, "/api/v1/instance/start", nil).Body.Close()
+			request(http.MethodPost, "/api/v1/instance/bootstrap", serverstate.BootstrapRequest{Source: serverstate.BootstrapSourceUpload, Content: "schema_version=1\nkind=\"generic-server\"\n[setup]\nmode=\"external\"\n[process.exec]\ncommand=\"sh\"\nargs=[\"fixture.sh\"]\n[process.stop]\nmethod=\"stdin\"\ncommand=\"quit\"\ntimeout_seconds=1\n"})
+			request(http.MethodPost, "/api/v1/instance/start", nil)
 			var runtime struct {
 				PID int `json:"pid"`
 			}
-			if err := json.NewDecoder(request(http.MethodGet, "/api/v1/instance/runtime", nil).Body).Decode(&runtime); err != nil {
+			if err := json.Unmarshal(request(http.MethodGet, "/api/v1/instance/runtime", nil), &runtime); err != nil {
 				t.Fatal(err)
 			}
 			gamePID = runtime.PID
@@ -147,10 +168,17 @@ func TestBinarySignalsStopOwnedGameBeforeRootletExit(t *testing.T) {
 			if err := command.Process.Signal(scenario.signal); err != nil {
 				t.Fatal(err)
 			}
+			stopStarted := time.Now()
 			select {
 			case <-done:
 			case <-time.After(4 * time.Second):
-				t.Fatal("Rootlet did not finish bounded shutdown")
+				_, stoppingErr := os.Stat(filepath.Join(root, "stopping"))
+				_, stoppedErr := os.Stat(filepath.Join(root, "stopped"))
+				connection, dialErr := net.DialTimeout("tcp", strings.TrimPrefix(base, "http://"), 50*time.Millisecond)
+				if dialErr == nil {
+					connection.Close()
+				}
+				t.Fatalf("Rootlet did not finish bounded shutdown: elapsed=%s stopping=%v stopped=%v gameAlive=%v listenerAlive=%v stderr=%s", time.Since(stopStarted), stoppingErr == nil, stoppedErr == nil, syscall.Kill(gamePID, 0) == nil, dialErr == nil, stderr.String())
 			}
 			if scenario.ignore {
 				if waitErr == nil || !strings.Contains(stderr.String(), "forced shutdown") {

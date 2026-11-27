@@ -19,7 +19,7 @@ Ships as a single executable — download it, run it, and manage your server.
 
 ## Development
 
-Requires Go 1.26.10+ and Node.js 22+.
+Requires Go 1.27.4+ and Node.js 22+.
 
 ```sh
 make test

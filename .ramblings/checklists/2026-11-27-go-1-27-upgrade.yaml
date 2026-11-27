@@ -1,0 +1,72 @@
+version: 1
+plan: .ramblings/plans/2026-11-27-go-1-27-upgrade.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 四項Tasks評估與驗收完成，保留Go1.27.4，無需回退；依使用者明確要求整理本地提交，README簡化與工具鏈升級分開提交。
+blockers: []
+decisions:
+  authorization: explicit_user_start_evaluate_first_rollback_if_unsuitable
+  baseline_commit: 51a29a1f12bafa70c2a57f395059a29fbfeb3b70
+  baseline_go: 1.26.10
+  current_go: 1.27.4
+  target_go: 1.27.4
+  version_policy: patch_level_go_directive_no_extra_toolchain_directive
+  dependencies: keep_existing_versions_no_go_get_u
+  existing_dirty_state: preserve_user_approved_short_README_and_Development_section
+  mission_context: product_foundation_remains_paused
+  supported_macos_floor_after_upgrade: '13'
+  ownership: owned_throwaway_roots_binaries_processes_and_sessions_only
+  publication: explicit_user_requested_commit_only_no_push_deploy
+planning_evidence:
+  - Read go.mod/README/Makefile and paused mission; HEAD51a29a1, only README is modified. go version/go env showgo1.26.10 linux/amd64 withGOTOOLCHAIN auto. These are inventory checks, not Go1.27 product verification.
+  - Bounded read-only repository discovery found no other CI/Docker/toolchain-version/GODEBUG/GOEXPERIMENT declarations, and identified existing JSON/revision/sanitization, SSE/HTTP1/HTTP2, synctest/progress and shutdown tests.
+  - Prior-turn official download list identifies Go1.27.4 stable; release notes document JSON implementation, HTTP/timer/vet changes and macOS13 minimum. No toolchain downloaded and no tests or binary build run in this planning turn.
+  - Independent plan review accepted with a final-candidate provenance amendment — rerun old/new persistence compatibility after any corrective source changes and final release-flags rebuild. Plan now also isolates malformed-file fixtures and requires explicit24 browser cases/9 signal scenarios, without treating package timeout as a functional deadline.
+tasks:
+  - id: 1
+    title: 保存基線與指定工具鏈試跑
+    status: completed
+    depends_on: []
+    evidence:
+      - Execution HEAD51a29a1 matches plan; existing dirty state is only user-approved28-line README plus planning artifacts. go.mod remains1.26.10 during evaluation; no existing service or user root touched.
+      - GOTOOLCHAIN=go1.26.10 make test passed65 frontend tests with24 opt-in browser skips, zero check errors/warnings, static SPA build and all Go suites. Separate go test ./... -count=1 -timeout=90s passed non-cached baseline.
+      - Built /tmp/opencode/rootlet-go12610 with CGO_ENABLED=0 and trimpath; build info confirmsgo1.26.10, HEAD51a29a1 and unchanged dependency versions. Actual baseline SIGINT/SIGTERM/forced-stop binary test passed3 scenarios.
+      - Explicit GOTOOLCHAIN=go1.27.4 go version downloaded/selected exactgo1.27.4 linux/amd64 without altering global installation or go.mod. Candidate go test ./... -count=1 -timeout=90s passed all packages under the old directive, allowing minimal cutover; final new-directive behavior remains unverified.
+  - id: 2
+    title: 最小版本切換與跨版本資料相容
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Changed go directive to1.27.4 and only the README Development requirement line, preserving the pre-existing short product copy. Initial tidy -diff identified BurntSushi/toml v1.4.0 incorrectly marked indirect despite authored imports in packfile/codec.go and minecraft/config.go; moved that same version to direct require. No dependency version or go.sum change; subsequent tidy -diff clean and go mod verify passed.
+      - Candidate /tmp/opencode/rootlet-go1274 build info confirmsgo1.27.4, CGO_ENABLED=0 and trimpath with unchanged dependency versions. New-directive focused tests passed serverstate/settings/serverconfig/httpapi/integration; no product Go code compatibility fix needed.
+      - Added opt-in TestToolchainPersistenceCompatibility using validated distinct1.26.10/1.27.4 binaries. Valid old→new→old roundtrip preserves persisted bytes/revisions on reads, all public fields/keysets and canonical export; candidate updates persist exact requested values and stale CAS writes return409 on both versions. Raw-file SHA256 matches revisions.
+      - Isolated malformed and unsupported roots remain byte-identical and diagnosed across old→new→old, with private sentinel absent from public responses. Full public error-contract fields are compared while allowing only nonempty decoder diagnostic text differences. Schema URLs must exist and be valid same-server /schemas/*.json URLs; only dynamic origin is normalized.
+      - Three repeated race-instrumented opt-in runs passed all3 subcases each. Baseline configuration revision f4f7508f9f69227d05e8b475b37c1db2eaf5cf4b348b314ff83e5b0112412549 advances to46eb09dcfb09ab21deab11c8c15c5f9f0cd4419e001ddfcf3b3c99056968a6f6 on the exact candidate update. All owned server processes/listeners closed sequentially; no game launch/Java installation/user root.
+      - Independent bounded review accepted Task2 after strengthening generic response/keyset/schema coverage. Final acceptance still requires a frozen release candidate SHA256/build info and Task3 tests plus final compatibility rerun.
+  - id: 3
+    title: Runtime／SSE／shutdown與交付驗收
+    status: completed
+    depends_on: [2]
+    evidence:
+      - GOTOOLCHAIN=go1.27.4 make test passed all Go suites,65 frontend tests with24 explicit browser skips, zero check errors/warnings and static SPA build. go vet ./... and make build passed. No authored frontend or product Go implementation changed for this upgrade.
+      - Full10-package race suites passed. Repeated HTTP/SSE race group count3 passed in32.7s and preparation/observer/shutdown group count3 passed in22.1s without changing assertions, functional deadlines, GODEBUG or GOEXPERIMENT.
+      - Final stripped/trimpath CGO_ENABLED=0 linux/amd64 candidate /tmp/opencode/rootlet-go1274 usesgo1.27.4 and unchanged dependency versions; SHA256 f689836e79bee5fc04b1fdf0de56e787ada3c1a6128652ec0144b9f967e538f4. Rebuild after test-only correction produced the identical hash, so prior browser/cross-build evidence still identifies the exact final product binary.
+      - Actual candidate browser suites passed all24 cases with zero skips —9 live,11 editor,2 import and2 onboarding. Latest visible idle20,025ms had no runtime/log/preparation GETs; Start160ms and log140ms met existing1s fixture targets under concurrent builds. These are compatibility observations, not a Go1.27 GC/performance benchmark.
+      - All six CGO-disabled targets cross-built successfully with recordedgo1.27.4 build info —linux/amd64,linux/arm64,windows/amd64,windows/arm64,darwin/amd64,darwin/arm64. Onlylinux/amd64 ran natively; other targets are compile-only and macOS minimum13 remains the toolchain limit.
+      - Initial signal harness had intermittent4s failures both under parallel load and isolated, reproduced against the original1.26.10 binary too. Its shared DefaultClient, unread response bodies and deferred request cancellation left client lifecycle uncontrolled. Corrected only signal_unix_test.go with per-scenario transport/client, full body reads/synchronous close/immediate cancellation and race-safe diagnostics; kept idle connections through signal and retained4s shutdown plus1s force assertions.
+      - Corrected race harness matrix passed60 actual signal scenarios —Go1.27.4 harness againstold/new binaries15 each, plus identical-sourceGo1.26.10 race harness againstold/new binaries15 each. Graceful SIGINT/SIGTERM produced stop markers and reaped PIDs at about0.13s; ignored stop forced/reaped at about1.02s with nonzero/error, and every listener closed. No product shutdown patch or relaxed deadline was needed.
+      - Final SHA-identical candidate passed the complete old/new/old persistence fixture again, including all3 isolated subcases. Post-correction CLI race, vet and tidy-diff passed. Independent review accepts the client-lifecycle correction as fixture isolation, with no remaining upgrade rollback indication after the matrix and final hash/compatibility proof.
+      - User-requested fair binary-size comparison used identical current SPA/source/CGO0/trimpath/-s -w flags —1.26.10 is11,395,234 bytes (10.867MiB),1.27.4 is11,878,560 bytes (11.328MiB), +483,326 bytes/+4.2415percent. go directive was restored immediately after temporary old-compiler measurement/harness builds; candidate hash remained unchanged. User explicitly accepted this size increase. GC gains were not measured, and Minecraft Java GC is unaffected by Go toolchain choice.
+  - id: 4
+    title: 收尾與回退決策
+    status: completed
+    depends_on: [3]
+    evidence:
+      - Retain upgrade — no unresolved product regression remains after full compatibility/runtime/browser/signal/cross-build gates. The only corrective Go source change is test-client lifecycle in signal_unix_test.go; no implementation rewrite or experimental fallback was needed. Independent final review closed accepted.
+      - Final project go version isgo1.27.4 linux/amd64 with GOTOOLCHAIN stillauto; no global Go configuration/install replacement. go.mod differs only in1.27.4 directive and correct direct classification of the existing TOML dependency. go.sum, dependency versions, Makefile, frontend authored source, persistence formats and paused mission remain unchanged.
+      - README retains the user's28-line simplified product introduction, two use cases and Development section; this upgrade changes only the Go requirement line relative to that pre-existing dirty state. No reset/revert of user work.
+      - Final /tmp/opencode/rootlet-go1274, linux/amd64 cross-build and bin/rootlet all share SHA256 f689836e79bee5fc04b1fdf0de56e787ada3c1a6128652ec0144b9f967e538f4, tying shipping build and frozen compatibility/browser/signal evidence to identical bytes. Old1.26.10 baseline binary remains available for rollback evidence, and cross-version persisted data tests proved readability in both directions.
+      - Cleanup audit found no owned go12610/go1274/size126 Rootlet process, no listener on the browser measurement port or last15 signal ports, and only untouched pre-existing rootlet-task12/rootlet-task7a-catalog browser sessions. Each successful fixture additionally verified listener close and process exit; no existing user service/root was used.
+      - git diff --check plus explicit checks of all3 untracked artifacts/test passed. Final intended change set is README (pre-existing simplification plus one version line), go.mod, signal test cleanup, new opt-in compatibility test, plan and checklist. HEAD remains51a29a1f12bafa70c2a57f395059a29fbfeb3b70; no commit/push/deploy performed.
+      - Size increase is explicitly accepted by user; no Rootlet GC/heap/CPU speedup was measured or claimed, and Java GC is independent. macOS13+ limitation is recorded; Windows/macOS/ARM binaries were compiled only, not executed. No real Minecraft download/Java execution or proxy deployment evidence is claimed.
