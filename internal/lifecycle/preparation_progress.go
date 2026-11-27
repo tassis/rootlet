@@ -3,7 +3,10 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"runtime"
+	"sync"
+	"time"
 
 	rootletinstance "github.com/tassis/rootlet/internal/server"
 	instanceconfig "github.com/tassis/rootlet/internal/store/serverstate"
@@ -34,6 +37,76 @@ type PreparationProgressSnapshot struct {
 	CurrentAction string                    `json:"currentAction"`
 	Percent       int                       `json:"percent"`
 	Steps         []PreparationStepSnapshot `json:"steps"`
+}
+
+// Preparation has its own read/notification channel. Runtime keeps its embedded
+// snapshot for API compatibility, but byte updates never invalidate Runtime.
+type PreparationSnapshot struct {
+	Preparation *PreparationProgressSnapshot `json:"preparation"`
+}
+
+func (m *Manager) Preparation() PreparationSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return PreparationSnapshot{Preparation: m.preparationSnapshotLocked()}
+}
+
+const preparationUpdateInterval = time.Second
+
+// gate serializes snapshot mutation plus publication against timer callbacks.
+// Lock order: gate -> Manager.mu. Remaining fields are guarded by Manager.mu.
+// Notifications never hold Manager.mu; at most one trailing timer, no queue.
+type preparationUpdates struct {
+	gate       sync.Mutex
+	timer      *time.Timer
+	last       time.Time
+	generation uint64
+	closed     bool
+}
+
+func (m *Manager) cancelPreparationUpdateLocked() {
+	u := &m.preparationUpdates
+	u.generation++
+	if u.timer != nil {
+		u.timer.Stop()
+		u.timer = nil
+	}
+}
+
+// Call while updating the actual snapshot; publish only after releasing mu.
+// Boundaries bypass the limiter. Numeric updates within the interval retain a
+// single trailing notification even when the producer sends nothing afterward.
+func (m *Manager) queuePreparationUpdateLocked(boundary bool) bool {
+	u := &m.preparationUpdates
+	if u.closed {
+		return false
+	}
+	remaining := preparationUpdateInterval - time.Since(u.last)
+	if boundary || remaining <= 0 {
+		m.cancelPreparationUpdateLocked()
+		u.last = time.Now()
+		return true
+	}
+	if u.timer == nil {
+		generation := u.generation
+		u.timer = time.AfterFunc(remaining, func() { m.flushPreparationUpdate(generation) })
+	}
+	return false
+}
+
+func (m *Manager) flushPreparationUpdate(generation uint64) {
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
+	m.mu.Lock()
+	u := &m.preparationUpdates
+	if u.closed || generation != u.generation {
+		m.mu.Unlock()
+		return
+	}
+	u.timer = nil
+	u.last = time.Now()
+	m.mu.Unlock()
+	m.notifyUpdates(UpdatePreparation)
 }
 
 func (m *Manager) buildPreparationPlan(ctx context.Context, document instanceconfig.Document) []PreparationPlanStep {
@@ -84,14 +157,22 @@ func (m *Manager) initializePreparation(ctx context.Context, document instanceco
 		}
 		steps = append(steps, PreparationStepSnapshot{PreparationPlanStep: step, State: state})
 	}
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
 	m.mu.Lock()
+	before := m.preparationSnapshotLocked()
 	if m.preparation != nil && m.preparation.State == preparationRunning {
 		m.preparation.Steps = steps
 		m.preparation.CurrentStep = "load-instance"
 		m.preparation.CurrentAction = "Loaded Instance declaration"
 		m.updatePreparationStepLocked("load-instance", preparationCompleted, "Loaded Instance declaration", 0, 0, "")
 	}
+	changed := !reflect.DeepEqual(before, m.preparation)
+	notify := changed && m.queuePreparationUpdateLocked(true)
 	m.mu.Unlock()
+	if notify {
+		m.notifyUpdates(UpdatePreparation)
+	}
 }
 
 func isJavaInstallationStep(id string) bool {
@@ -104,20 +185,28 @@ func isJavaInstallationStep(id string) bool {
 }
 
 func (m *Manager) updatePreparationStep(id, state, action string, completed, total int64, unit string) {
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
 	m.mu.Lock()
-	m.updatePreparationStepLocked(id, state, action, completed, total, unit)
+	changed, boundary := m.updatePreparationStepLocked(id, state, action, completed, total, unit)
+	notify := changed && m.queuePreparationUpdateLocked(boundary)
 	m.mu.Unlock()
+	if notify {
+		m.notifyUpdates(UpdatePreparation)
+	}
 }
 
-func (m *Manager) updatePreparationStepLocked(id, state, action string, completed, total int64, unit string) {
+func (m *Manager) updatePreparationStepLocked(id, state, action string, completed, total int64, unit string) (bool, bool) {
 	if m.preparation == nil || m.preparation.State != preparationRunning {
-		return
+		return false, false
 	}
 	for index := range m.preparation.Steps {
 		step := &m.preparation.Steps[index]
 		if step.ID != id {
 			continue
 		}
+		before := *step
+		beforeStep, beforeAction, beforePercent := m.preparation.CurrentStep, m.preparation.CurrentAction, m.preparation.Percent
 		if state == preparationRunning && step.Decision == "skip" {
 			step.Decision = "run"
 		}
@@ -131,9 +220,11 @@ func (m *Manager) updatePreparationStepLocked(id, state, action string, complete
 			m.preparation.CurrentStep = id
 			m.preparation.CurrentAction = action
 		}
-		break
+		m.recalculatePreparationPercentLocked()
+		boundary := before.State != step.State || before.Decision != step.Decision || before.Unit != step.Unit || beforeStep != m.preparation.CurrentStep || beforeAction != m.preparation.CurrentAction
+		return before != *step || beforePercent != m.preparation.Percent || boundary, boundary
 	}
-	m.recalculatePreparationPercentLocked()
+	return false, false
 }
 
 func (m *Manager) recalculatePreparationPercentLocked() {
@@ -172,9 +263,11 @@ func (m *Manager) recalculatePreparationPercentLocked() {
 }
 
 func (m *Manager) finishPreparationProgress(err error) {
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.preparation == nil || m.preparation.State != preparationRunning {
+		m.mu.Unlock()
 		return
 	}
 	if err != nil {
@@ -185,12 +278,15 @@ func (m *Manager) finishPreparationProgress(err error) {
 				m.preparation.Steps[index].State = preparationFailed
 			}
 		}
-		return
+	} else {
+		m.preparation.State = "succeeded"
+		m.preparation.CurrentStep = "commit"
+		m.preparation.CurrentAction = "Preparation complete"
+		m.preparation.Percent = 100
 	}
-	m.preparation.State = "succeeded"
-	m.preparation.CurrentStep = "commit"
-	m.preparation.CurrentAction = "Preparation complete"
-	m.preparation.Percent = 100
+	m.queuePreparationUpdateLocked(true)
+	m.mu.Unlock()
+	m.notifyUpdates(UpdatePreparation | UpdateInstance)
 }
 
 func (m *Manager) preparationSnapshotLocked() *PreparationProgressSnapshot {

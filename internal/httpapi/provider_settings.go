@@ -10,8 +10,8 @@ import (
 type serverSettingsOutput struct{ Body map[string]json.RawMessage }
 type serverSettingsInput struct{ Body map[string]json.RawMessage }
 
-func registerProviderSettings(api huma.API, dependencies ProviderDependencies) {
-	h := &providerHandler{providers: dependencies}
+func registerProviderSettings(api huma.API, dependencies ProviderDependencies, changed func()) {
+	h := &providerHandler{providers: dependencies, changed: changed}
 	huma.Get(api, "/api/v1/instance/provider", h.readSettings)
 	huma.Put(api, "/api/v1/instance/provider", h.updateSettings)
 }
@@ -44,8 +44,10 @@ func (h *providerHandler) updateSettings(ctx context.Context, input *serverSetti
 		return nil, huma.Error400BadRequest("Provider settings must be an object.")
 	}
 	settings, err := services.Settings.UpdateSettings(ctx, data)
+	err = classifyProviderError(services, err)
+	notifyInstanceMutation(h.changed, err)
 	if err != nil {
-		return nil, serverSettingsAPIError(classifyProviderError(services, err), "save")
+		return nil, serverSettingsAPIError(err, "save")
 	}
 	return publicSettings(settings)
 }

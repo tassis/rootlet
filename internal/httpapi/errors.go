@@ -7,9 +7,29 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/tassis/rootlet/internal/lifecycle"
+	runtimejava "github.com/tassis/rootlet/internal/runtime/java"
 	"github.com/tassis/rootlet/internal/server"
+	rootsettings "github.com/tassis/rootlet/internal/settings"
 	"github.com/tassis/rootlet/internal/store/serverstate"
 )
+
+// Unknown helper failures may follow an already committed rename/activation.
+// This is an invalidation, never a success acknowledgment. Definite pre-write
+// validation/conflict rejections do not cause spurious refreshes.
+func notifyInstanceMutation(changed func(), err error) {
+	if changed == nil {
+		return
+	}
+	if err != nil {
+		var settingsValidation *rootsettings.ValidationError
+		var javaValidation *runtimejava.ValidationError
+		var problem *server.Problem
+		if errors.Is(err, rootsettings.ErrConflict) || errors.Is(err, runtimejava.ErrInstallLocked) || errors.Is(err, runtimejava.ErrManagedSlotConflict) || errors.As(err, &settingsValidation) || errors.As(err, &javaValidation) || (errors.As(err, &problem) && (problem.Category == server.ProblemInvalid || problem.Category == server.ProblemConflict)) {
+			return
+		}
+	}
+	changed()
+}
 
 func requestState(exists bool, revision *string, field string) (serverstate.State, error) {
 	if !exists {

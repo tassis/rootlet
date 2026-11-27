@@ -1,11 +1,13 @@
 import { writable, type Writable } from 'svelte/store';
 import type { BootstrapConfirmation, InstanceImportPreview } from '#lib/api/rootlet.ts';
+import type { LiveReadScope } from '#lib/live-updates.js';
 
 export type ServerStatus = 'online' | 'offline' | 'preparing' | 'starting' | 'stopping';
 
 export interface RCONStatus {
   enabled: boolean;
   connected: boolean;
+  playersKnown: boolean;
   address?: string;
   lastError?: string;
   lastCheck?: string;
@@ -216,6 +218,7 @@ export const fallbackRuntime: Runtime = {
   rcon: {
     enabled: false,
     connected: false,
+    playersKnown: false,
     playerCount: 0,
     maxPlayers: 0
   }
@@ -224,6 +227,7 @@ export const fallbackRuntime: Runtime = {
 export interface ServerContext {
   instance: Writable<Instance>;
   runtime: Writable<Runtime>;
+  preparation: Writable<PreparationProgress | null>;
   logs: Writable<string[]>;
   loading: Writable<boolean>;
   actionPending: Writable<boolean>;
@@ -234,6 +238,8 @@ export interface ServerContext {
   initializeInstance: () => Promise<void>;
   reviewInstanceImport: (preview: InstanceImportPreview) => Promise<void>;
   confirmInitialization: (confirmation: BootstrapConfirmation) => void;
+  getServerEpoch: () => string | null;
+  captureLiveRead: () => LiveReadScope;
   prepareInstance: () => Promise<boolean>;
   serverAction: (action: 'start' | 'stop') => Promise<boolean>;
   sendCommand: (command: string) => Promise<boolean>;
@@ -247,6 +253,7 @@ export function createServerStores() {
   return {
     instance: writable<Instance>(fallbackInstance),
     runtime: writable<Runtime>(fallbackRuntime),
+    preparation: writable<PreparationProgress | null>(null),
     logs: writable<string[]>([]),
     loading: writable(true),
     actionPending: writable(false),

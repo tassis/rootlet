@@ -26,23 +26,18 @@ type Client struct {
 	Timeout     time.Duration
 	IdleTimeout time.Duration
 
-	mu       sync.Mutex
+	gateOnce sync.Once
+	gate     chan struct{}
 	conn     net.Conn
 	address  string
 	password string
 	nextID   int32
 }
 
-func (c *Client) Execute(ctx context.Context, address, password, command string) (string, error) {
+func (c *Client) Execute(ctx context.Context, address, password, command string) (reply string, resultErr error) {
 	if command == "" {
 		return "", errors.New("rcon command cannot be empty")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
 	timeout := c.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -51,11 +46,27 @@ func (c *Client) Execute(ctx context.Context, address, password, command string)
 	if idleTimeout <= 0 {
 		idleTimeout = 100 * time.Millisecond
 	}
+	// One total budget includes waiting for the shared connection, dialing,
+	// authentication and every response packet, not a fresh timeout per packet.
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := c.lock(ctx); err != nil {
+		return "", err
+	}
+	defer c.unlock()
+	defer func() {
+		if err := ctx.Err(); err != nil {
+			_ = c.closeLocked()
+			resultErr = err
+		}
+	}()
 
 	conn, err := c.connect(ctx, address, password, timeout)
 	if err != nil {
 		return "", err
 	}
+	stopWatching := interruptOnCancel(ctx, conn)
+	defer stopWatching()
 	if err := setDeadline(ctx, conn, timeout); err != nil {
 		c.closeLocked()
 		return "", err
@@ -68,6 +79,12 @@ func (c *Client) Execute(ctx context.Context, address, password, command string)
 	}
 
 	packet, err := readPacket(conn)
+	// An idle boundary is heuristic. Late fragments from a completed command
+	// must not become the first reply of the next transaction on this socket.
+	// Skip only previously issued IDs; unknown future IDs still fail closed.
+	for err == nil && packet.packetType == packetTypeResponse && packet.id > 0 && packet.id < commandID {
+		packet, err = readPacket(conn)
+	}
 	if err != nil {
 		c.closeLocked()
 		return "", fmt.Errorf("read rcon response: %w", err)
@@ -80,12 +97,20 @@ func (c *Client) Execute(ctx context.Context, address, password, command string)
 	var response bytes.Buffer
 	response.WriteString(packet.body)
 	for response.Len() < maxResponseSize {
-		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
+		readDeadline := time.Now().Add(idleTimeout)
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readDeadline) {
+			readDeadline = deadline
+		}
+		if err := conn.SetReadDeadline(readDeadline); err != nil {
 			c.closeLocked()
 			return response.String(), fmt.Errorf("set rcon idle deadline: %w", err)
 		}
 		packet, err = readPacket(conn)
 		if err != nil {
+			if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
+				_ = c.closeLocked()
+				return response.String(), context.DeadlineExceeded
+			}
 			var netErr net.Error
 			if errors.As(err, &netErr) && netErr.Timeout() {
 				return response.String(), nil
@@ -99,6 +124,9 @@ func (c *Client) Execute(ctx context.Context, address, password, command string)
 		}
 		if packet.id == commandID && packet.packetType == packetTypeResponse {
 			response.WriteString(packet.body)
+		} else if packet.packetType != packetTypeResponse || packet.id <= 0 || packet.id >= commandID {
+			_ = c.closeLocked()
+			return response.String(), fmt.Errorf("unexpected rcon response id=%d type=%d", packet.id, packet.packetType)
 		}
 	}
 	c.closeLocked()
@@ -106,9 +134,45 @@ func (c *Client) Execute(ctx context.Context, address, password, command string)
 }
 
 func (c *Client) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.lock(context.Background()); err != nil {
+		return err
+	}
+	defer c.unlock()
 	return c.closeLocked()
+}
+
+func (c *Client) lock(ctx context.Context) error {
+	c.gateOnce.Do(func() { c.gate = make(chan struct{}, 1) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case c.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			c.unlock()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) unlock() { <-c.gate }
+
+// Wait for an already-running cancellation callback before handing the socket
+// to another operation, so a previous caller cannot poison its new deadline.
+func interruptOnCancel(ctx context.Context, conn net.Conn) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.SetDeadline(time.Now())
+		close(done)
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
 }
 
 func (c *Client) connect(ctx context.Context, address, password string, timeout time.Duration) (net.Conn, error) {
@@ -122,6 +186,8 @@ func (c *Client) connect(ctx context.Context, address, password string, timeout 
 	if err != nil {
 		return nil, fmt.Errorf("connect to rcon: %w", err)
 	}
+	stopWatching := interruptOnCancel(ctx, conn)
+	defer stopWatching()
 	if err := setDeadline(ctx, conn, timeout); err != nil {
 		conn.Close()
 		return nil, err

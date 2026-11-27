@@ -32,6 +32,21 @@ func TestStoreUsesPortableDefaultManagedDirectory(t *testing.T) {
 	}
 }
 
+func TestCommittedSettingsProjectionRetainsOnlyRevisionOnFailure(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	committedRevision := strings.Repeat("a", 64)
+	// Models the post-replace validation boundary after filesystem conditions
+	// changed; actual Update/CAS replacement is covered by the store tests.
+	document, err := store.committedDocument(storedDocument{Java: storedJavaSettings{ManagedDirectory: "../outside"}}, committedRevision)
+	var invalid *ValidationError
+	if !errors.As(err, &invalid) || document.Revision != committedRevision || document.Java.ManagedDirectory != "" || document.ConfigurationPath != "" {
+		t.Fatalf("lost commit provenance or exposed partial settings: %+v, %v", document, err)
+	}
+}
+
 func TestStorePersistsPortableCustomManagedDirectory(t *testing.T) {
 	root := t.TempDir()
 	store, err := New(root)

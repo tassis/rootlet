@@ -261,7 +261,7 @@ for (const family of ['java', 'script', 'exec']) {
     await withEditor(`policy-${family}`, family, async ({ base, browser, evaluate, wait, navigate, configuration, fillArgs }) => {
       // Java/script policy changes are UI transport fixtures, not proof of real
       // Java execution. Exec exercises the real persisted first-use boundary.
-      evaluate(`window.__policy={locked:false,running:false,instanceRevision:null};const original=window.fetch;window.fetch=async(url,init)=>{const response=await original(url,init),path=new URL(String(url),location.href).pathname;if(path==='/api/v1/instance/configuration' && !init?.method && ${family !== 'exec'}){const body=await response.json();body.identityLocked=window.__policy.locked;return new Response(JSON.stringify(body),{headers:{'Content-Type':'application/json'}});}if(path==='/api/v1/instance')window.__policy.instanceRevision=(await response.clone().json()).configuration.revision;if(path==='/api/v1/instance/runtime' && window.__policy.running){const body=await response.json();body.status='online';return new Response(JSON.stringify(body),{headers:{'Content-Type':'application/json'}});}return response;};true`);
+      evaluate(`window.__policy={locked:false,running:false,instanceRevision:null};const original=window.fetch;window.fetch=async(url,init)=>{const response=await original(url,init),path=new URL(String(url),location.href).pathname;if(path==='/api/v1/instance/configuration' && !init?.method && ${family !== 'exec'}){const body=await response.json();body.identityLocked=window.__policy.locked;return new Response(JSON.stringify(body),{headers:response.headers});}if(path==='/api/v1/instance')window.__policy.instanceRevision=(await response.clone().json()).configuration.revision;if(path==='/api/v1/instance/runtime' && window.__policy.running){const body=await response.json();body.status='online';return new Response(JSON.stringify(body),{headers:response.headers});}return response;};true`);
       const targets = family === 'java' ? ['process.java.jar'] : family === 'script' ? ['process.script.unix', 'process.script.windows'] : ['process.exec.command'];
       const targetStates = () => evaluate(`JSON.stringify(${JSON.stringify(targets)}.map(key=>document.querySelector('[data-field="'+key+'"]').readOnly))`);
       const openEditor = () => {
@@ -327,6 +327,7 @@ test(`same-mounted save preserves authority observed ${observedBeforeAck ? 'befo
     browser('click', 'dialog button[type=submit]');
     wait('window.__same.putHeld.length===1');
     const saved = await configuration();
+    if (!observedBeforeAck) evaluate('window.__same.holdMeta=true;true');
     const external = structuredClone(saved.definition);
     external.name = 'External revision';
     external.process.java.args = ['--external'];
@@ -335,17 +336,17 @@ test(`same-mounted save preserves authority observed ${observedBeforeAck ? 'befo
     const newest = await configuration();
     if (observedBeforeAck) {
       browser('click', 'dialog .editor-card-heading button');
-      wait(`window.__same.revision===${JSON.stringify(newest.revision)} && window.__same.metaReturned===1`);
+      wait(`window.__same.revision===${JSON.stringify(newest.revision)} && window.__same.metaReturned>=1`);
     }
     settled();
     assert.equal(evaluate('document.querySelector("dialog")===window.__same.node'), true, 'Refresh must keep the dirty editor mounted.');
     if (observedBeforeAck) assert.equal(evaluate('document.querySelector("dialog").textContent.includes("Configuration changed outside")'), true);
     evaluate('window.__same.holdMeta=true;window.__same.putHeld[0]();true');
-    wait('window.__same.metaHeld.length===1');
+    wait('window.__same.metaHeld.length>=1');
     settled();
     if (observedBeforeAck) assert.equal(evaluate('document.querySelector("dialog").textContent.includes("Configuration changed outside")'), true, 'Old acknowledgment must not hide an already known conflict while refetching.');
-    evaluate('window.__same.holdMeta=false;window.__same.metaHeld[0]();true');
-    wait(`window.__same.metaReturned===${observedBeforeAck ? 2 : 1}`);
+    evaluate('window.__same.holdMeta=false;for(const release of window.__same.metaHeld.splice(0))release();true');
+    wait(`window.__same.revision===${JSON.stringify(newest.revision)} && window.__same.metaReturned>=${observedBeforeAck ? 2 : 1}`);
     settled();
     assert.equal(evaluate('document.querySelector("dialog[open]")===window.__same.node'), true);
     assert.equal(evaluate('document.querySelector("dialog").textContent.includes("Configuration changed outside")'), true);

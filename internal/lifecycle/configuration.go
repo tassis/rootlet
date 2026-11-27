@@ -98,7 +98,7 @@ func (m *Manager) UpdateConfiguration(update ConfigurationUpdate) (Configuration
 	if !update.ExpectedExists || update.Revision == nil || len(*update.Revision) != 64 {
 		return ConfigurationSnapshot{}, errors.New("an existing configuration and its current 64-character revision are required")
 	}
-	current, _, err := m.instanceStore.Load()
+	current, before, err := m.instanceStore.Load()
 	if err != nil {
 		return ConfigurationSnapshot{}, err
 	}
@@ -107,6 +107,7 @@ func (m *Manager) UpdateConfiguration(update ConfigurationUpdate) (Configuration
 		Expected: instanceconfig.State{Exists: true, Revision: *update.Revision}, Definition: update.Definition, Local: rootletinstance.LocalState{Java: update.Local.Java, Setup: current.Local.Setup, ProviderState: current.Local.ProviderState},
 	})
 	if err != nil {
+		m.invalidateFailedConfigurationMutation(before, err)
 		return ConfigurationSnapshot{}, err
 	}
 	m.clearPreparationHistory()
@@ -119,7 +120,9 @@ func (m *Manager) BootstrapInstance(request instanceconfig.BootstrapRequest) (Bo
 	if err := m.requireOfflineConfigurationMutation(); err != nil {
 		return BootstrapConfirmation{}, err
 	}
+	_, before, _ := m.instanceStore.Load()
 	if _, err := m.instanceIO.Bootstrap(request); err != nil {
+		m.invalidateFailedConfigurationMutation(before, err)
 		return BootstrapConfirmation{}, err
 	}
 	m.clearPreparationHistory()
@@ -128,6 +131,34 @@ func (m *Manager) BootstrapInstance(request instanceconfig.BootstrapRequest) (Bo
 		return BootstrapConfirmation{}, err
 	}
 	return BootstrapConfirmation{Configuration: configuration, Readiness: m.instanceSnapshot(false).Readiness}, nil
+}
+
+// Only mutation attempts call this reconciliation. A failed post-replace sync
+// may already have changed authority; a stale client revision by itself has not.
+func (m *Manager) invalidateFailedConfigurationMutation(before instanceconfig.State, mutationErr error) {
+	_, after, readErr := m.instanceStore.Load()
+	known := readErr == nil || errors.Is(readErr, instanceconfig.ErrNotFound) || (after.Exists && len(after.Revision) == 64)
+	if known {
+		if !after.Equal(before) {
+			m.InvalidateInstance()
+		}
+		return
+	}
+	if !definitelyRejectedInstanceMutation(mutationErr) {
+		m.InvalidateInstance()
+	}
+}
+
+func definitelyRejectedInstanceMutation(err error) bool {
+	for _, rejected := range []error{instanceconfig.ErrConflict, instanceconfig.ErrDestinationConflict, instanceconfig.ErrAlreadyInitialized, instanceconfig.ErrInvalidManifest, instanceconfig.ErrExportConfirmation, rootletinstance.ErrIdentityImmutable, ErrInstanceConfigurationLocked} {
+		if errors.Is(err, rejected) {
+			return true
+		}
+	}
+	var invalid *instanceconfig.InvalidDocumentError
+	var unsupported *instanceconfig.UnsupportedVersionError
+	var problem *rootletinstance.Problem
+	return errors.As(err, &invalid) || errors.As(err, &unsupported) || (errors.As(err, &problem) && (problem.Category == rootletinstance.ProblemInvalid || problem.Category == rootletinstance.ProblemConflict))
 }
 
 func (m *Manager) requireOfflineConfigurationMutation() error {

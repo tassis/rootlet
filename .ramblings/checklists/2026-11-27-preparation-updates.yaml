@@ -1,0 +1,49 @@
+version: 1
+plan: .ramblings/plans/2026-11-27-preparation-updates.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 三項Tasks實作與驗收完成；本輪依使用者明確要求整理提交。Log cursor維持原樣，無push／deploy或paused mission變更。
+blockers: []
+decisions:
+  authorization: explicit_user_selected_independent_progress_channel
+  domains: [runtime, logs, instance, preparation]
+  continuous_progress_interval_ms: 1000
+  boundaries: immediate_state_action_step_attempt_success_failure_reset
+  compatibility: retain_runtime_preparation_body_but_ui_uses_independent_store
+  publication: explicit_user_requested_commit_only_no_push_deploy
+tasks:
+  - id: 1
+    title: Backend獨立進度與限流
+    status: completed
+    depends_on: []
+    evidence:
+      - Added preparation domain, GET /api/v1/instance/preparation with explicit null/epoch/no-cache, independent Manager snapshot and same-step1s trailing notification timer. Runtime embedded field remains compatible; progress updates no longer invalidate Runtime, lifecycle begin/end retain Runtime notices.
+      - go test ./internal/lifecycle ./internal/httpapi -count=1 -timeout=45s passed after correcting test-only assumptions about synctest mutex durable blocking and Huma $schema. Tests cover burst/trailing/terminal/reset/retry/close, retired callback generation, copied snapshot and repeated independent HTTP reads.
+      - Independent review found callback may pass generation validation then race a boundary before publish, and clearPreparationHistory still treats progress-only cleanup as Runtime change. These are active implementation follow-ups, not external blockers; frontend remains unchanged and no completion claimed.
+      - Corrected both findings with a preparation-local gate covering mutation through publication and callback validation through publication, ordered instanceMu→gate→Manager.mu. Notifier publication never holds Manager.mu. Runtime reset predicate now excludes preparation/error-only changes; exact reset domains are Instance plus preparation.
+      - TestPreparationUpdatesSerializePublishBeforeReset gates the real notifier after callback validation, verifies publication ownership cannot be overtaken by reset, and drains both; retired-callback generation, terminal/new-attempt/close and trailing burst tests pass. go test -race ./internal/lifecycle ./internal/httpapi -count=1 -timeout=60s passed; follow-up independent backend review found no remaining material issue.
+  - id: 2
+    title: Frontend獨立讀取與UI
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Added fourth preparation domain and independent reader/job, GET wrapper, layout-owned preparation store and scoped coalescer. Header/Console/preview consume only the separate store, never embedded Runtime.preparation. Manual/actions/focus/fallback resync includes progress; epoch changes immediately clear it.
+      - Node tests add progress-only isolation, independent queued reads/retry and epoch rejection; API test verifies separate route plus signal/metadata forwarding. npm test passed65 with24 default browser skips, check zero errors/warnings and static build passed; all three changed Svelte components have clean autofixer results after documented Svelte docs review.
+      - Independent review identified retained running progress after terminal GET failure and prior-attempt refill during manual Prepare/Start. Added progress read-boundary generation checks before metadata and post-decode, clear/fence at write begin/termination and a minimum attempt at both Prepare and Start. Completion without a terminal snapshot shows COMPLETE with no fabricated percentage; failed reads never resubmit writes.
+      - Latest-binary two focused actual browser cases passed. Independent progress events caused3 preparation GETs and zero Runtime/log GETs; delayed Runtime embedded progress did not replace88percent, and restart cleared/fenced a held old progress response. Explicit HTTP/event fixtures are not real Minecraft downloads.
+      - Action-boundary browser case passed real external Prepare with held ACK, a second synthetic failure ACK, forced terminal progress GET503, prior-attempt rejection on retry and no retained60/70percent after termination. Extended case also holds a prior progress GET while Start POST is gated before server entry, proves Preparing0 until new attempt80 arrives, then releases one actual Start and observes owned process ONLINE. Exactly2 Prepare and1 Start writes; read recovery made no duplicate write.
+      - Follow-up independent frontend review found no remaining material source issue, conditional only on extended Start case; that rebuilt-binary case passed. Full latest-binary cross-stack regression remains Task3.
+  - id: 3
+    title: 跨stack驗收與清理
+    status: completed
+    depends_on: [2]
+    evidence:
+      - Final make test passed65 frontend tests with24 default opt-in browser skips, zero svelte-check errors/warnings, static SPA build and all Go suites. go vet ./... passed. Rebuilt the owned /tmp/opencode/rootlet-live-updates binary after the latest SPA build before actual browser regression.
+      - Full race suites passed lifecycle/httpapi/app/cli/integration/rcon/settings/serverconfig/serverstate with count1 and90s timeout. Additional preparation limiter/race tests passed20 consecutive runs with race instrumentation, including actual notifier publication gated after validation. Numeric bursts retain measured latest state immediately, notify only preparation at1s, trail without another producer call, cancel at boundaries and do not periodically poll while idle.
+      - Latest-binary actual browser regression passed all24 cases —9 live-update acceptance plus11 editor,2 import and2 onboarding, zero skips. New cases verify independent3 progress GETs with zero Runtime/log GETs, old Runtime payload isolation, held old progress across restart, Prepare success/unknown-error terminal read failures, previous-attempt retry fencing and held Start-before-server-entry followed by one actual owned process start. Browser progress/response events are explicit fixtures; no real Minecraft download is claimed.
+      - First full live run exposed a fixture omission — its SSE-first epoch gate still listed only the old three endpoints, letting preparation HTTP legitimately discover restart first and replace the source. Added the fourth endpoint to that gate without weakening same-object native reconnect or HTTP-only recovery assertions; the entire9-case live suite then passed. Other15 legacy cases had already passed on the identical production binary.
+      - Final idle measurement20,005ms recorded no runtime/log/preparation GETs after handshake, Start-to-DOM117ms and command-to-log108ms. Original log retained-snapshot/bulk/failure recovery, old successful save, wizard revision conflict, dirty Settings, native visibility and equal-cursor two-client restart cases all passed; no new fixed frontend polling introduced.
+      - Backend and frontend independent review findings were corrected and their concrete regression cases passed. Final bounded reviews report no remaining material source blocker; the Start case acceptance condition was met by the rebuilt-binary browser proof. Progress rate control remains resource-local, not a global Runtime/SSE delay.
+      - Owned browser runners stopped owned processes and confirmed offline/no PID, closed their sessions and awaited Rootlet exit. Final session list contains only untouched pre-existing rootlet-task12/rootlet-task7a-catalog; no live-updates/baseline test binary remains, and measurement ports38483/42777 have no listeners. Temporary owned roots/binary remain isolated under /tmp/opencode, not deployed services.
+      - git diff --check and explicit untracked-file whitespace checks passed. HEAD remains33020ce28307e7995d50096a0bcfe346698f1cd2; no dependency manifests/lockfiles/embed source or paused mission changes. Existing SSE uncommitted work preserved; this follow-up does not change log cursor/after format, persistence schema, revision/identity or game process ownership. No commit/push/deploy, Java installation, real Minecraft/Windows execution or proxy compatibility claim.

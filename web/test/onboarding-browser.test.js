@@ -4,10 +4,45 @@
 // ROOTLET_ONBOARDING_URL=http://127.0.0.1:19102 ROOTLET_BROWSER_ARGS=--no-sandbox \
 //   node --test test/onboarding-browser.test.js
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import test from 'node:test';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp } from 'node:fs/promises';
+import test, { after } from 'node:test';
 
-const base = process.env.ROOTLET_ONBOARDING_URL;
+const owned = [];
+async function ownedOnboardingServer(binary) {
+  assert.ok(binary.startsWith('/tmp/opencode/'), 'Use an isolated test binary.');
+  const root = await mkdtemp('/tmp/opencode/rootlet-sse-onboarding-');
+  const child = spawn(binary, ['--root', root, '--listen', '127.0.0.1:0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = { root, child, base: null };
+  owned.push(server);
+  server.base = await new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => reject(new Error(output)), 15000);
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('exit', code => { clearTimeout(timer); reject(new Error(`Exit ${code}: ${output}`)); });
+    child.stdout.on('data', chunk => { output += chunk; const match = output.match(/Open (http:\/\/127\.0\.0\.1:\d+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
+    child.stderr.on('data', chunk => { output += chunk; });
+  });
+  return server.base;
+}
+
+after(async () => {
+  for (const { child, base } of owned) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    try {
+      if (base) {
+        let runtime = await fetch(base+'/api/v1/instance/runtime').then(response => response.json());
+        if (runtime.pid) await fetch(base+'/api/v1/instance/stop', { method: 'POST' });
+        for (let i = 0; i < 100 && runtime.pid; i++) { await new Promise(resolve => setTimeout(resolve, 30)); runtime = await fetch(base+'/api/v1/instance/runtime').then(response => response.json()); }
+        assert.equal(runtime.status, 'offline'); assert.ok(!runtime.pid);
+      }
+    } finally { const exit = once(child, 'exit'); child.kill('SIGINT'); await exit; }
+  }
+});
+
+const ownedBinary = process.env.ROOTLET_ONBOARDING_BINARY;
+const base = process.env.ROOTLET_ONBOARDING_URL || (ownedBinary ? await ownedOnboardingServer(ownedBinary) : undefined);
 
 test('unused Instance choices preserve input without discard, remain editable after creation, and lock after execution', { skip: !base, timeout: 180_000 }, async () => {
   const url = new URL(base);
@@ -471,7 +506,7 @@ test('unused Instance choices preserve input without discard, remain editable af
   }
 });
 
-const managedBase = process.env.ROOTLET_MANAGED_URL;
+const managedBase = process.env.ROOTLET_MANAGED_URL || (ownedBinary ? await ownedOnboardingServer(ownedBinary) : undefined);
 test('new Managed recommendations become ready without filling required fields and respect deliberate edits', { skip: !managedBase, timeout: 120_000 }, async () => {
   const url = new URL(managedBase);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));

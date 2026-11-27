@@ -71,7 +71,10 @@ type Services struct {
 	Actions          Actions
 	DefinitionView   DefinitionView
 	PreparationError func(error) string
-	ClassifyError    func(error) error
+	// For mutations, Invalid/Conflict classifications mean definitely rejected
+	// without a committed change. Potentially post-write failures must retain an
+	// uncertain/internal classification so callers can request fresh state.
+	ClassifyError func(error) error
 }
 
 type ServicesLookup func(kind string) (Services, bool)
@@ -100,10 +103,13 @@ type Console interface {
 	Query(context.Context, ConsoleSettings) (ConsoleObservation, error)
 	RequestStop(context.Context, ConsoleSettings) error
 	ObserveReply(string, string) (ConsoleObservation, bool)
+	// Close ends the manager's use of this shared service, after active actions
+	// drain. A process exit must not close a service reused by a later launch.
 	Close() error
 }
 
 type ConsoleObservation struct {
+	// nil means unknown/unparseable; a non-nil empty slice is a valid empty roster.
 	Players     []string
 	PlayerCount int
 	MaxPlayers  int

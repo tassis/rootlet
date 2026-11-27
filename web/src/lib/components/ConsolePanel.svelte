@@ -3,15 +3,15 @@
   import { RefreshCw, Send } from '@lucide/svelte';
   import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
 
-  const { instance, runtime, logs, actionPending, sendCommand } = getContext<ServerContext>(serverContextKey);
+  const { instance, runtime, preparation, logs, actionPending, sendCommand } = getContext<ServerContext>(serverContextKey);
   let command = $state('');
   let consoleElement: HTMLDivElement | undefined;
   let followingTail = true;
 
   let isOnline = $derived($runtime.status === 'online');
-  let isPreparing = $derived($runtime.status === 'preparing' || $runtime.preparation?.state === 'running');
-  let preparationPercent = $derived($runtime.preparation?.percent ?? 0);
-  let preparationAction = $derived($runtime.preparation?.currentAction ?? 'Preparing Instance');
+  let isPreparing = $derived($runtime.status === 'preparing' || $preparation?.state === 'running');
+  let preparationPercent = $derived($preparation?.state === 'running' ? $preparation.percent : 0);
+  let preparationAction = $derived($preparation?.currentAction ?? 'Preparing Instance');
 
   type LogSegment = { text: string; classes: string };
   type FormatState = {

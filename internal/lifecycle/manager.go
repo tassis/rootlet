@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,13 +48,14 @@ type Dependencies struct {
 }
 
 type RCONStatus struct {
-	Enabled     bool   `json:"enabled"`
-	Connected   bool   `json:"connected"`
-	Address     string `json:"address,omitempty"`
-	LastError   string `json:"lastError,omitempty"`
-	LastCheck   string `json:"lastCheck,omitempty"`
-	PlayerCount int    `json:"playerCount"`
-	MaxPlayers  int    `json:"maxPlayers"`
+	Enabled      bool   `json:"enabled"`
+	Connected    bool   `json:"connected"`
+	Address      string `json:"address,omitempty"`
+	LastError    string `json:"lastError,omitempty"`
+	LastCheck    string `json:"lastCheck,omitempty"`
+	PlayerCount  int    `json:"playerCount"`
+	MaxPlayers   int    `json:"maxPlayers"`
+	PlayersKnown bool   `json:"playersKnown"`
 }
 
 type RuntimeSnapshot struct {
@@ -79,20 +81,29 @@ type Manager struct {
 	root      string
 	mu        sync.Mutex
 	// instanceMu is the configuration mutation gate. Code needing both locks
-	// must acquire instanceMu before mu.
+	// must acquire instanceMu before mu. Preparation publication adds the order
+	// instanceMu -> preparationUpdates.gate -> mu, never the reverse.
 	instanceMu              sync.Mutex
 	instanceStore           *instanceconfig.Store
 	instanceIO              *serverconfig.Service
 	cmd                     *ownedprocess.Handle
+	processCompletion       *processCompletion
 	stdin                   io.WriteCloser
 	stopPolicy              rootletinstance.StopPolicy
 	gameActive              bool
 	startedAt               time.Time
 	logs                    *logBuffer
+	updates                 *updateNotifier
 	status                  string
 	players                 []string
 	rcon                    RCONStatus
-	lastRCONCheck           time.Time
+	observationGeneration   uint64
+	observationKey          observationKey
+	observationKeyToken     uint64
+	observer                *runtimeObserver
+	maxPlayers              int
+	metadataKind            string
+	metadataRevision        string
 	stopDeadline            time.Time
 	javaMu                  sync.RWMutex
 	javaInventory           JavaRuntimeInventory
@@ -101,6 +112,7 @@ type Manager struct {
 	preparationError        string
 	preparation             *PreparationProgressSnapshot
 	preparationCount        uint64
+	preparationUpdates      preparationUpdates
 }
 
 // New takes already-composed services. It never constructs a game or runtime.
@@ -139,19 +151,26 @@ func New(root string, dependencies Dependencies) (*Manager, error) {
 	if installerTimeout <= 0 {
 		installerTimeout = defaultManagedInstallerTimeout
 	}
-	return &Manager{
+	updates := newUpdateNotifier()
+	logs := newLogBuffer()
+	logs.updates = updates
+	manager := &Manager{
 		game:                    dependencies.Game,
 		providers:               providers,
 		root:                    absRoot,
 		instanceStore:           dependencies.Store,
 		instanceIO:              dependencies.Configuration,
-		logs:                    newLogBuffer(),
+		logs:                    logs,
+		updates:                 updates,
 		status:                  "offline",
 		players:                 []string{},
+		maxPlayers:              20,
 		javaInventory:           dependencies.JavaInventory,
 		javaInstaller:           dependencies.JavaInstaller,
 		managedInstallerTimeout: installerTimeout,
-	}, nil
+	}
+	manager.observer = newRuntimeObserver(manager)
+	return manager, nil
 }
 
 func (m *Manager) localJavaRuntimeInventory() JavaRuntimeInventory {
@@ -176,8 +195,12 @@ func (m *Manager) OverwriteInstanceExport(request instanceconfig.ExportOverwrite
 		return instanceconfig.ExportPreview{}, ErrInstanceConfigurationLocked
 	}
 	if _, err := m.instanceIO.OverwriteExport(request); err != nil {
+		if !definitelyRejectedInstanceMutation(err) {
+			m.InvalidateInstance() // A replacement can precede a directory-sync error.
+		}
 		return instanceconfig.ExportPreview{}, err
 	}
+	m.InvalidateInstance()
 	return m.instanceIO.ExportPreview()
 }
 
@@ -186,7 +209,6 @@ func (m *Manager) DiscoverScriptCandidates() ([]ScriptCandidate, error) {
 }
 
 func (m *Manager) Runtime() RuntimeSnapshot {
-	services := m.observationServices()
 	m.mu.Lock()
 	runtime := RuntimeSnapshot{
 		Status:      m.status,
@@ -199,13 +221,13 @@ func (m *Manager) Runtime() RuntimeSnapshot {
 		runtime.PID = m.cmd.PID()
 		runtime.StartedAt = m.startedAt.UTC().Format(time.RFC3339)
 	}
-	m.mu.Unlock()
+	if runtime.MaxPlayers <= 0 {
+		runtime.MaxPlayers = m.maxPlayers
+	}
 	if runtime.MaxPlayers <= 0 {
 		runtime.MaxPlayers = 20
-		if services.Launch != nil {
-			runtime.MaxPlayers = services.Launch.Inspect().MaxPlayers
-		}
 	}
+	m.mu.Unlock()
 	return runtime
 }
 
@@ -217,20 +239,46 @@ func (m *Manager) currentPreparationError() string {
 
 func (m *Manager) clearPreparationError() {
 	m.mu.Lock()
+	changed := m.preparationError != ""
 	m.preparationError = ""
 	m.mu.Unlock()
+	if changed {
+		m.notifyUpdates(UpdateInstance)
+	}
 }
 
 func (m *Manager) clearPreparationHistory() {
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
 	m.mu.Lock()
+	hadPreparation := m.preparation != nil
+	m.cancelPreparationUpdateLocked()
+	changed := m.maxPlayers != 20 || m.rcon != (RCONStatus{}) || len(m.players) != 0
+	m.observationGeneration++
+	m.maxPlayers = 20
+	m.rcon = RCONStatus{}
+	m.players = []string{}
 	m.preparationError = ""
 	m.preparation = nil
 	m.mu.Unlock()
+	m.wakeObserver()
+	domains := UpdateInstance
+	if hadPreparation {
+		domains |= UpdatePreparation
+	}
+	if changed {
+		domains |= UpdateRuntime
+	}
+	m.notifyUpdates(domains)
 }
 
 func (m *Manager) Logs(after uint64) LogBatch {
 	return m.logs.After(after)
 }
+
+// LogSnapshot atomically reads the retained history and its cursor. It does not
+// read disk, advance the cursor, or create a change notification.
+func (m *Manager) LogSnapshot() LogBatch { return m.logs.Snapshot() }
 
 func (m *Manager) Start() error {
 	return m.StartContext(context.Background())
@@ -241,6 +289,9 @@ func (m *Manager) Prepare() error {
 }
 
 func (m *Manager) PrepareContext(ctx context.Context) (resultErr error) {
+	if err := m.preflightObservation(ctx); err != nil {
+		return err
+	}
 	m.instanceMu.Lock()
 	defer m.instanceMu.Unlock()
 	if err := m.beginPreparation(); err != nil {
@@ -266,6 +317,9 @@ func (m *Manager) PrepareContext(ctx context.Context) (resultErr error) {
 }
 
 func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
+	if err := m.preflightObservation(ctx); err != nil {
+		return err
+	}
 	m.instanceMu.Lock()
 	defer m.instanceMu.Unlock()
 	if err := m.requirePreparationAvailable(); err != nil {
@@ -345,29 +399,37 @@ func (m *Manager) StartContext(ctx context.Context) (resultErr error) {
 		return err
 	}
 
+	completion := &processCompletion{done: make(chan struct{})}
 	m.mu.Lock()
 	m.cmd = cmd
+	m.processCompletion = completion
 	m.game = state.services
 	m.stdin = cmd.Input
 	m.stopPolicy = state.stopPolicy
 	m.gameActive = state.gameActive
 	m.startedAt = time.Now()
 	m.status = "starting"
+	m.observationGeneration++
 	m.stopDeadline = time.Time{}
 	started = true
 	m.mu.Unlock()
+	m.notifyUpdates(UpdateRuntime | UpdateInstance)
+	m.wakeObserver()
 	m.logs.Append(fmt.Sprintf("[Rootlet] Started %s with PID %d", state.target, cmd.PID()))
-	go m.wait(cmd, stagedTargets)
+	go m.wait(cmd, stagedTargets, completion)
 	return nil
 }
 
 func (m *Manager) beginPreparation() error {
+	m.preparationUpdates.gate.Lock()
+	defer m.preparationUpdates.gate.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := m.requirePreparationAvailableLocked(); err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	m.status = "preparing"
+	m.observationGeneration++
 	m.preparationCount++
 	m.preparation = &PreparationProgressSnapshot{
 		Attempt:       m.preparationCount,
@@ -375,6 +437,9 @@ func (m *Manager) beginPreparation() error {
 		CurrentAction: "Loading Instance declaration",
 		Steps:         []PreparationStepSnapshot{},
 	}
+	m.queuePreparationUpdateLocked(true)
+	m.mu.Unlock()
+	m.notifyUpdates(UpdateRuntime | UpdatePreparation)
 	return nil
 }
 
@@ -393,10 +458,16 @@ func (m *Manager) requirePreparationAvailableLocked() error {
 
 func (m *Manager) finishPreparation() {
 	m.mu.Lock()
-	if m.cmd == nil && m.status == "preparing" {
+	changed := m.cmd == nil && m.status == "preparing"
+	if changed {
 		m.status = "offline"
+		m.observationGeneration++
 	}
 	m.mu.Unlock()
+	if changed {
+		m.notifyUpdates(UpdateRuntime | UpdateInstance)
+		m.wakeObserver()
+	}
 }
 
 func (m *Manager) runPreparation(ctx context.Context, document instanceconfig.Document, state instanceconfig.State) error {
@@ -419,6 +490,7 @@ func (m *Manager) runPreparation(ctx context.Context, document instanceconfig.Do
 			m.preparationError = services.PreparationError(err)
 		}
 		m.mu.Unlock()
+		m.notifyUpdates(UpdateInstance)
 		return fmt.Errorf("prepare instance: %w", err)
 	}
 	return nil
@@ -432,67 +504,77 @@ func (m *Manager) servicesFor(kind string) (provider.Services, error) {
 	return services, nil
 }
 
-func (m *Manager) observationServices() provider.Services {
-	m.mu.Lock()
-	owned, active := m.cmd != nil, m.game
-	m.mu.Unlock()
-	if owned {
-		return active
-	}
-	document, _, err := m.instanceStore.Load()
-	if err != nil {
-		return provider.Services{}
-	}
-	services, _ := m.servicesFor(document.Definition.Kind)
-	return services
+func (m *Manager) Stop(ctx context.Context) error {
+	return m.stop(ctx, true)
 }
 
-func (m *Manager) Stop(ctx context.Context) error {
-	m.mu.Lock()
+type stopRequest struct {
+	cmd            *ownedprocess.Handle
+	stdin          io.WriteCloser
+	policy         rootletinstance.StopPolicy
+	gameActive     bool
+	services       provider.Services
+	previousStatus string
+	timeout        time.Duration
+	signal         func(bool) error
+}
+
+func (m *Manager) beginStopLocked() (stopRequest, error) {
 	if m.cmd == nil {
 		if m.status == "preparing" {
-			m.mu.Unlock()
-			return &OperationInProgressError{Operation: "preparation"}
+			return stopRequest{}, &OperationInProgressError{Operation: "preparation"}
 		}
-		m.mu.Unlock()
-		return errors.New("server process is not owned by Rootlet")
+		return stopRequest{}, errors.New("server process is not owned by Rootlet")
 	}
 	if m.status == "stopping" {
-		m.mu.Unlock()
-		return &OperationInProgressError{Operation: "stop"}
+		return stopRequest{}, &OperationInProgressError{Operation: "stop"}
 	}
-	previousStatus := m.status
+	request := stopRequest{cmd: m.cmd, stdin: m.stdin, policy: m.stopPolicy, gameActive: m.gameActive, services: m.game, previousStatus: m.status, timeout: stopPolicyTimeout(m.stopPolicy)}
 	m.status = "stopping"
-	cmd := m.cmd
-	stdin := m.stdin
-	policy := m.stopPolicy
-	gameActive := m.gameActive
-	services := m.game
-	timeout := stopPolicyTimeout(policy)
-	m.stopDeadline = time.Now().Add(timeout)
-	m.mu.Unlock()
+	m.observationGeneration++
+	m.stopDeadline = time.Now().Add(request.timeout)
+	return request, nil
+}
 
+func (m *Manager) stop(ctx context.Context, watchdog bool) error {
+	m.mu.Lock()
+	request, err := m.beginStopLocked()
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	m.notifyUpdates(UpdateRuntime)
+	return m.dispatchStop(ctx, request, watchdog)
+}
+
+func (m *Manager) dispatchStop(ctx context.Context, request stopRequest, watchdog bool) error {
+	cmd, stdin, policy, services, timeout := request.cmd, request.stdin, request.policy, request.services, request.timeout
+	signal := request.signal
+	if signal == nil {
+		signal = cmd.Signal
+	}
 	settings := provider.ConsoleSettings{}
 	if services.Console != nil {
 		settings = services.Console.Settings()
 	}
-	if gameActive && settings.Enabled && settings.Password != "" {
+	if request.gameActive && settings.Enabled && settings.Password != "" {
 		err := services.Console.RequestStop(ctx, settings)
 		if err == nil {
 			m.logs.Append("[Rootlet] Stop requested through RCON")
-			if cmd != nil {
+			if watchdog && cmd != nil {
 				go m.killAfter(cmd, timeout)
 			}
 			return nil
 		}
 		m.logs.Append("[Rootlet] RCON stop failed, using the configured stop policy: " + err.Error())
 	}
+	var deliveryErr error
 	switch policy.Method {
 	case "stdin":
 		if stdin != nil && policy.Command != nil {
 			if _, err := io.WriteString(stdin, *policy.Command+"\n"); err == nil {
 				m.logs.Append("[Rootlet] Stop requested through stdin")
-				if cmd != nil {
+				if watchdog && cmd != nil {
 					go m.killAfter(cmd, timeout)
 				}
 				return nil
@@ -500,17 +582,23 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 	case "terminate":
 		if cmd != nil {
-			if err := cmd.Signal(false); err == nil {
+			if err := signal(false); err == nil {
 				m.logs.Append("[Rootlet] Graceful process termination requested")
 			} else {
 				m.logs.Append("[Rootlet] Graceful process termination failed: " + err.Error())
+				if !watchdog {
+					deliveryErr = err
+					break
+				}
 			}
-			go m.killAfter(cmd, timeout)
+			if watchdog {
+				go m.killAfter(cmd, timeout)
+			}
 			return nil
 		}
 	case "kill":
 		if cmd != nil {
-			if err := cmd.Signal(true); err == nil {
+			if err := signal(true); err == nil {
 				m.logs.Append("[Rootlet] Forced process termination requested")
 				return nil
 			} else {
@@ -519,13 +607,20 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 	}
 
-	m.mu.Lock()
-	if m.status == "stopping" {
-		m.status = previousStatus
-		m.stopDeadline = time.Time{}
+	if watchdog {
+		// An ordinary Stop can fail without ending the service. Shutdown must
+		// remain stopping while it escalates and reaps the captured process.
+		m.mu.Lock()
+		if m.cmd == request.cmd && m.status == "stopping" {
+			m.status = request.previousStatus
+			m.observationGeneration++
+			m.stopDeadline = time.Time{}
+		}
+		m.mu.Unlock()
+		m.notifyUpdates(UpdateRuntime)
+		m.wakeObserver()
 	}
-	m.mu.Unlock()
-	return errors.New("unable to deliver the stop command")
+	return errors.Join(errors.New("unable to deliver the stop command"), deliveryErr)
 }
 
 func (m *Manager) SendCommand(ctx context.Context, command string) error {
@@ -552,18 +647,29 @@ func (m *Manager) SendCommand(ctx context.Context, command string) error {
 		settings = services.Console.Settings()
 	}
 	if gameActive && settings.Enabled && settings.Password != "" {
+		selected := m.captureObservation()
 		response, err := services.Console.Execute(ctx, settings, command)
 		if err == nil {
 			m.logs.Append("> " + command)
 			if response != "" {
 				m.logs.Append(response)
 			}
-			if observation, ok := services.Console.ObserveReply(command, response); ok {
+			current := m.captureObservation()
+			if observation, ok := services.Console.ObserveReply(command, response); ok && !selected.skip && !selected.stale && !current.skip && !current.stale && selected.key == current.key && selected.token == current.token && selected.key.settings == settings {
 				m.mu.Lock()
-				m.players = observation.Players
-				m.rcon.PlayerCount = observation.PlayerCount
-				m.rcon.MaxPlayers = observation.MaxPlayers
+				changed := false
+				if m.observationGeneration == selected.key.generation && m.observationKeyToken == selected.token && m.observationKey == selected.key {
+					known := observation.Players != nil
+					changed = !slices.Equal(m.players, observation.Players) || m.rcon.PlayerCount != observation.PlayerCount || m.rcon.MaxPlayers != observation.MaxPlayers || m.rcon.PlayersKnown != known
+					m.players = append([]string{}, observation.Players...)
+					m.rcon.PlayerCount = observation.PlayerCount
+					m.rcon.MaxPlayers = observation.MaxPlayers
+					m.rcon.PlayersKnown = known
+				}
 				m.mu.Unlock()
+				if changed {
+					m.notifyUpdates(UpdateRuntime)
+				}
 			}
 			return nil
 		}
@@ -582,13 +688,14 @@ func (m *Manager) SendCommand(ctx context.Context, command string) error {
 	return nil
 }
 
-func (m *Manager) wait(cmd *ownedprocess.Handle, stagedTargets []ownedprocess.StagedInput) {
+func (m *Manager) wait(cmd *ownedprocess.Handle, stagedTargets []ownedprocess.StagedInput, completion *processCompletion) {
+	defer close(completion.done)
 	err, ownershipErr := cmd.Wait()
+	completion.err = ownershipErr
 	closeStagedInputs(stagedTargets)
 
 	m.mu.Lock()
 	stopped := false
-	services := m.game
 	if m.cmd == cmd {
 		stopped = true
 		m.cmd = nil
@@ -597,16 +704,18 @@ func (m *Manager) wait(cmd *ownedprocess.Handle, stagedTargets []ownedprocess.St
 		m.gameActive = false
 		m.startedAt = time.Time{}
 		m.status = "offline"
+		m.observationGeneration++
 		m.stopDeadline = time.Time{}
 		m.players = []string{}
 		m.rcon.Connected = false
 		m.rcon.PlayerCount = 0
+		m.rcon.PlayersKnown = false
 	}
 	m.mu.Unlock()
-	if stopped && services.Console != nil {
-		_ = services.Console.Close()
+	if stopped {
+		m.notifyUpdates(UpdateRuntime | UpdateInstance)
+		m.wakeObserver()
 	}
-
 	if ownershipErr != nil {
 		m.logs.Append("[Rootlet] Process ownership cleanup failed: " + ownershipErr.Error())
 	}
@@ -648,6 +757,7 @@ type logBuffer struct {
 	lines   []string
 	partial string
 	cursor  uint64
+	updates *updateNotifier
 }
 
 type logBufferState struct {
@@ -662,25 +772,28 @@ func newLogBuffer() *logBuffer {
 
 func (b *logBuffer) reset() logBufferState {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	state := logBufferState{lines: append([]string(nil), b.lines...), partial: b.partial, cursor: b.cursor}
 	b.lines = b.lines[:0]
 	b.partial = ""
 	b.cursor++
+	b.mu.Unlock()
+	b.notify()
 	return state
 }
 
 func (b *logBuffer) restore(state logBufferState) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.lines = append(b.lines[:0], state.lines...)
 	b.partial = state.partial
-	b.cursor = state.cursor
+	// Restored lines get a fresh cursor range. Rewinding could reuse a cursor
+	// already observed during a tentative launch and silently skip new output.
+	b.cursor = max(b.cursor, state.cursor) + uint64(len(b.lines)) + 1
+	b.mu.Unlock()
+	b.notify()
 }
 
 func (b *logBuffer) Write(data []byte) (int, error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 
 	text := b.partial + strings.ReplaceAll(string(data), "\r\n", "\n")
 	parts := strings.Split(text, "\n")
@@ -688,13 +801,24 @@ func (b *logBuffer) Write(data []byte) (int, error) {
 	for _, line := range parts[:len(parts)-1] {
 		b.appendLocked(line)
 	}
+	b.mu.Unlock()
+	if len(parts) > 1 {
+		b.notify()
+	}
 	return len(data), nil
 }
 
 func (b *logBuffer) Append(line string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.appendLocked(line)
+	b.mu.Unlock()
+	b.notify()
+}
+
+func (b *logBuffer) notify() {
+	if b.updates != nil {
+		b.updates.publish(UpdateLogs)
+	}
 }
 
 func (b *logBuffer) appendLocked(line string) {
@@ -718,6 +842,12 @@ func (b *logBuffer) After(after uint64) LogBatch {
 	lines := append([]string{}, b.lines[offset:end]...)
 	cursor := start + uint64(end)
 	return LogBatch{Cursor: cursor, Lines: lines, Reset: reset, HasMore: cursor < b.cursor}
+}
+
+func (b *logBuffer) Snapshot() LogBatch {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return LogBatch{Lines: append([]string{}, b.lines...), Cursor: b.cursor, Reset: true, HasMore: false}
 }
 
 func (b *logBuffer) Lines() []string {

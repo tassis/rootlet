@@ -37,6 +37,28 @@ runtime ownership.
 
 API documentation is available at `/docs` while Rootlet is running.
 
+### Shutting down Rootlet
+
+`Ctrl+C` (SIGINT) or SIGTERM closes live subscriptions, stops background
+observations, rejects new API work and drains already-admitted actions. Rootlet
+then stops **the game process it owns**, waits for its process-tree cleanup, and
+only afterward closes the shared console connection. An external server observed
+through RCON without an owned process is never stopped by Rootlet shutdown.
+
+The game uses the same stop policy as the Stop button: RCON when applicable,
+then the configured stdin command or process signal; an explicit `kill` policy
+remains immediate. Its grace period uses the captured stop timeout, separately
+from the HTTP drain's 10-second budget. Failure to deliver a graceful stop or an
+expired grace period forces the owned process tree, closes its stdin and allows
+up to five more seconds for reaping. Forced or incomplete shutdown is reported as
+an error, not a successful graceful stop. A caller deadline can also require up
+to five seconds of forced HTTP cancellation drain before process recovery.
+
+Service supervisors should allow the HTTP drain plus the configured game stop
+timeout and recovery time before sending SIGKILL. SIGKILL and crashes cannot run
+this graceful sequence. On Windows, use RCON or stdin for graceful stopping;
+the `terminate` policy is not supported there and requires forced cleanup.
+
 ## Current scope
 
 - Imports and exports a portable `instance.toml` definition while keeping runtime state in `.rootlet/instance.json`
@@ -55,8 +77,12 @@ API documentation is available at `/docs` while Rootlet is running.
 - Serves the responsive three-column management UI from one binary
 
 The web UI uses route-based modules such as `/instance`, `/console`, and
-`/configuration`. Runtime and player state are polled independently from low-frequency instance metadata,
-while `/api/v1/instance/logs?after=<cursor>` returns only new console lines.
+`/configuration`. One SSE connection invalidates independent runtime, log,
+instance and preparation snapshots; HTTP fallback is used when the stream is
+unavailable. Continuous preparation progress notifications are limited to once
+per second, while lifecycle boundaries remain immediate. The
+`/api/v1/instance/logs?after=<cursor>` API returns new console lines; clients that
+fall behind switch to a snapshot of the latest retained history.
 
 Create Instance first selects the **game**, then its **deployment method**.
 Generic/other games offer Script and Executable; normal Minecraft creation offers

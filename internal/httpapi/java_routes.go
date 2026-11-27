@@ -75,14 +75,17 @@ func publicJavaRuntime(runtime runtimejava.Descriptor) javaRuntimeDescriptor {
 	return public
 }
 
-func registerJavaRoutes(api huma.API, javaService JavaRuntimeService) {
-	h := &javaHandler{service: javaService}
+func registerJavaRoutes(api huma.API, javaService JavaRuntimeService, changed func()) {
+	h := &javaHandler{service: javaService, changed: changed}
 	huma.Get(api, "/api/v1/java/inventory", h.inventory)
 	huma.Get(api, "/api/v1/java/catalog", h.catalog)
 	huma.Post(api, "/api/v1/java/install", h.install)
 }
 
-type javaHandler struct{ service JavaRuntimeService }
+type javaHandler struct {
+	service JavaRuntimeService
+	changed func()
+}
 
 func (h *javaHandler) inventory(ctx context.Context, input *struct{}) (*javaInventoryOutput, error) {
 	inventory, err := h.service.Inventory(ctx)
@@ -102,6 +105,7 @@ func (h *javaHandler) catalog(ctx context.Context, input *struct{}) (*javaCatalo
 
 func (h *javaHandler) install(ctx context.Context, input *javaInstallInput) (*javaInstallOutput, error) {
 	runtime, err := h.service.Install(ctx, input.Body.Major)
+	notifyInstanceMutation(h.changed, err)
 	if err != nil {
 		return nil, javaAPIError(err, "install Java runtime")
 	}

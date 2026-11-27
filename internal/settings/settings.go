@@ -90,6 +90,9 @@ func (s *Store) Load() (Document, error) {
 	return s.document(stored, revision(data))
 }
 
+// Update returns the committed Revision even if the post-write projection fails.
+// On error, no other Document fields are valid; callers must not display it as
+// a successful settings response.
 func (s *Store) Update(managedDirectory, expectedRevision string) (Document, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,7 +125,15 @@ func (s *Store) Update(managedDirectory, expectedRevision string) (Document, err
 	if err := s.replaceLocked(output); err != nil {
 		return Document{}, err
 	}
-	return s.document(current, revision(output))
+	return s.committedDocument(current, revision(output))
+}
+
+func (s *Store) committedDocument(current storedDocument, committedRevision string) (Document, error) {
+	document, err := s.document(current, committedRevision)
+	if err != nil {
+		return Document{Revision: committedRevision}, err
+	}
+	return document, nil
 }
 
 func (s *Store) loadLocked() (storedDocument, []byte, error) {

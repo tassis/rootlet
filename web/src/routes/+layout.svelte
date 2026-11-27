@@ -31,10 +31,15 @@
   import InstanceOnboarding from '#components/InstanceOnboarding.svelte';
   import PreparationPreviewDialog from '#components/PreparationPreviewDialog.svelte';
   import { preserveManifestInspection } from '#lib/instance-refresh.js';
+  import { createLiveUpdates, type LiveReadScope, type LiveStatus } from '#lib/live-updates.js';
+  import { ObsoleteReadError, isObsoleteReadError } from '#lib/api/client.ts';
   import {
     getInstance,
     getRuntime,
+    getPreparation,
     getServerLogs,
+    getServerLogSnapshot,
+    liveEventsURL,
     prepareInstance as requestInstancePreparation,
     runServerAction,
     sendServerCommand,
@@ -54,8 +59,7 @@
   let { children } = $props();
 
   const maxClientLogLines = 10_001;
-  const maxLogSyncPages = 16;
-  const logResyncMessage = '[Rootlet] Console history resynchronized; older output exceeded the retained history.';
+  const logResyncMessage = '[Rootlet] Console history resynchronized; showing the latest retained output.';
 
   const rootletNav = [
     { id: 'settings', href: '/settings', label: 'Settings', caption: 'Rootlet options', icon: Settings },
@@ -69,8 +73,13 @@
     { id: 'worlds', href: '/worlds', label: 'Worlds', caption: 'Rules and saves', icon: Globe2, capability: 'worlds' },
     { id: 'backups', href: '/backups', label: 'Backups', caption: 'World archives', icon: Archive, capability: 'backups' }
   ];
-  const { instance, runtime, logs, loading, actionPending, settingsDirty, configurationVersion } = createServerStores();
+  const { instance, runtime, preparation, logs, loading, actionPending, settingsDirty, configurationVersion } = createServerStores();
   let error = $state('');
+  let readErrors = $state({ instance: '', runtime: '', logs: '', preparation: '' });
+  const displayedError = $derived(error || readErrors.instance || readErrors.runtime || readErrors.logs || readErrors.preparation);
+  let transportStatus = $state<LiveStatus>('connecting');
+  let refreshing = $state(false);
+  let disposed = false;
   let setupAction = $state<QuickSetupAction>();
   let setupOpen = $state(false);
   let preparationOpen = $state(false);
@@ -81,15 +90,54 @@
   let logCursor = 0;
   let logGeneration = 0;
   let suppressNextLogReset = false;
+  let logSnapshotNeeded = true;
   let runtimeRefreshQueued = false;
   let runtimeRefreshPromise: Promise<void> | undefined;
+  let preparationRefreshQueued = false;
+  let preparationRefreshPromise: Promise<void> | undefined;
+  let preparationReadEpoch = 0;
+  let lastPreparationAttempt = 0;
+  let minimumPreparationAttempt = 0;
   let instanceRefreshQueued = false;
   let instanceManifestInspectionQueued = false;
   let instanceRefreshPromise: Promise<void> | undefined;
   let authorityEpoch = 0;
   let pendingInitializationGuidance = false;
-  let logsInFlight = false;
+  let logsRefreshQueued = false;
+  let logsRefreshPromise: Promise<void> | undefined;
   let discardDirtyOnNextNavigation = false;
+
+  const live = createLiveUpdates({
+    url: liveEventsURL,
+    refresh: {
+      instance: async (scope) => { requireCurrent(scope); await refreshInstance(false, true); requireCurrent(scope); },
+      runtime: async (scope) => { requireCurrent(scope); await refreshRuntime(true); requireCurrent(scope); },
+      preparation: async (scope) => { requireCurrent(scope); await refreshPreparation(true); requireCurrent(scope); },
+      logs: async (scope) => { requireCurrent(scope); await refreshLogs(true); requireCurrent(scope); }
+    },
+    isObsoleteError: isObsoleteReadError,
+    onStatus: (status) => { transportStatus = status; },
+    onEpochChange: (previous) => {
+      authorityEpoch++;
+      preparationReadEpoch++;
+      lastPreparationAttempt = 0;
+      minimumPreparationAttempt = 0;
+      preparation.set(null);
+      logGeneration++;
+      logCursor = 0;
+      logSnapshotNeeded = true;
+      suppressNextLogReset = previous === null;
+      if (previous !== null) logs.set([]);
+    }
+  });
+
+  function requireCurrent(scope: LiveReadScope) {
+    if (disposed || !scope.isCurrent()) throw new ObsoleteReadError();
+  }
+
+  function retryObsolete(cause: unknown, scope: LiveReadScope) {
+    return !disposed && (!scope.isCurrent() || isObsoleteReadError(cause)) && document.visibilityState === 'visible';
+  }
 
   let active = $derived(page.url.pathname.split('/')[1] || 'instance');
   let driverNav = $derived(driverNavOptions.filter((item) => $instance.driver.capabilities.includes(item.capability)));
@@ -122,7 +170,8 @@
   let contractReady = $derived(totalChecks > 0 && readyChecks === totalChecks);
   let eulaAccepted = $derived($instance.readiness.some((check) => check.id === 'eula' && check.state === 'ready'));
 
-  function refreshInstance(inspectManifest = false): Promise<void> {
+  function refreshInstance(inspectManifest = false, strict = false): Promise<void> {
+    if (disposed) return strict ? Promise.reject(new ObsoleteReadError()) : Promise.resolve();
     instanceRefreshQueued = true;
     instanceManifestInspectionQueued ||= inspectManifest;
     if (!instanceRefreshPromise) {
@@ -131,84 +180,166 @@
           instanceRefreshQueued = false;
           const inspectQueuedManifest = instanceManifestInspectionQueued;
           const epoch = authorityEpoch;
+          const scope = live.captureRead();
           instanceManifestInspectionQueued = false;
           try {
-            const refreshed = await getInstance(inspectQueuedManifest);
-            if (epoch !== authorityEpoch) { instanceRefreshQueued = true; continue; }
+            const refreshed = await getInstance(inspectQueuedManifest, {
+              signal: scope.signal,
+              metadataObserver: (response) => !disposed && epoch === authorityEpoch && scope.metadataObserver(response)
+            });
+            requireCurrent(scope);
+            if (epoch !== authorityEpoch) throw new ObsoleteReadError();
             const current = get(instance);
             instance.set(preserveManifestInspection(current, refreshed, inspectQueuedManifest));
             if (pendingInitializationGuidance && refreshed.configuration.state === 'valid') continueInitializationGuidance();
-            error = '';
+            readErrors.instance = '';
+            loading.set(false);
           } catch (cause) {
-            error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+            if (isObsoleteReadError(cause) || !scope.isCurrent() || epoch !== authorityEpoch) {
+              instanceManifestInspectionQueued ||= inspectQueuedManifest;
+              if (retryObsolete(cause, scope) || (!disposed && epoch !== authorityEpoch && document.visibilityState === 'visible')) { instanceRefreshQueued = true; continue; }
+              throw new ObsoleteReadError();
+            }
+            requireCurrent(scope);
+            readErrors.instance = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+            loading.set(false);
+            if (instanceRefreshQueued) continue;
+            throw cause;
           }
         }
       })().finally(() => {
         instanceRefreshPromise = undefined;
+        if (instanceRefreshQueued && !disposed && document.visibilityState === 'visible') void refreshInstance();
       });
     }
-    return instanceRefreshPromise;
+    return strict ? instanceRefreshPromise : instanceRefreshPromise.catch(() => {});
   }
 
-  function refreshRuntime(): Promise<void> {
+  function refreshRuntime(strict = false): Promise<void> {
+    if (disposed) return strict ? Promise.reject(new ObsoleteReadError()) : Promise.resolve();
     runtimeRefreshQueued = true;
     if (!runtimeRefreshPromise) {
       runtimeRefreshPromise = (async () => {
         while (runtimeRefreshQueued) {
           runtimeRefreshQueued = false;
+          const scope = live.captureRead();
           try {
-            runtime.set(await getRuntime());
-            error = '';
+            const refreshed = await getRuntime(scope);
+            requireCurrent(scope);
+            runtime.set(refreshed);
+            readErrors.runtime = '';
           } catch (cause) {
-            error = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+            if (retryObsolete(cause, scope)) { runtimeRefreshQueued = true; continue; }
+            requireCurrent(scope);
+            if (isObsoleteReadError(cause)) throw cause;
+            readErrors.runtime = cause instanceof Error ? cause.message : 'Unable to reach Rootlet';
+            if (runtimeRefreshQueued) continue;
+            throw cause;
           }
         }
       })().finally(() => {
         runtimeRefreshPromise = undefined;
+        if (runtimeRefreshQueued && !disposed && document.visibilityState === 'visible') void refreshRuntime();
       });
     }
-    return runtimeRefreshPromise;
+    return strict ? runtimeRefreshPromise : runtimeRefreshPromise.catch(() => {});
   }
 
-  async function refreshLogs() {
-    if (logsInFlight) return;
-    logsInFlight = true;
-    const generation = logGeneration;
-    try {
-      let cursor = logCursor;
-      let reset = false;
-      let received: string[] = [];
-      for (let page = 0; page < maxLogSyncPages; page += 1) {
-        const batch = await getServerLogs(cursor);
-        if (generation !== logGeneration) return;
-        cursor = batch.cursor;
-        if (batch.reset) {
-          reset = true;
-          received = [...(suppressNextLogReset ? [] : [logResyncMessage]), ...batch.lines];
-          suppressNextLogReset = false;
-        } else {
-          received.push(...batch.lines);
+  function refreshLogs(strict = false): Promise<void> {
+    if (disposed) return strict ? Promise.reject(new ObsoleteReadError()) : Promise.resolve();
+    logsRefreshQueued = true;
+    if (!logsRefreshPromise) {
+      logsRefreshPromise = (async () => {
+        while (logsRefreshQueued && !disposed) {
+          logsRefreshQueued = false;
+          const generation = logGeneration;
+          const scope = live.captureRead();
+          try {
+            let snapshot = logSnapshotNeeded;
+            let batch = snapshot ? await getServerLogSnapshot(scope) : await getServerLogs(logCursor, scope);
+            requireCurrent(scope);
+            if (generation !== logGeneration) throw new ObsoleteReadError();
+            if (!snapshot && (batch.reset || batch.hasMore)) {
+              logSnapshotNeeded = true;
+              snapshot = true;
+              batch = await getServerLogSnapshot(scope);
+              requireCurrent(scope);
+              if (generation !== logGeneration) throw new ObsoleteReadError();
+            }
+            logCursor = batch.cursor;
+            if (snapshot) {
+              logs.set([...(suppressNextLogReset ? [] : [logResyncMessage]), ...batch.lines].slice(-maxClientLogLines));
+              logSnapshotNeeded = false;
+              suppressNextLogReset = false;
+            } else if (batch.lines.length > 0) {
+              logs.update((current) => [...current, ...batch.lines].slice(-maxClientLogLines));
+            }
+            readErrors.logs = '';
+          } catch (cause) {
+            if (retryObsolete(cause, scope) || (!disposed && generation !== logGeneration && document.visibilityState === 'visible')) { logsRefreshQueued = true; continue; }
+            requireCurrent(scope);
+            if (isObsoleteReadError(cause)) throw cause;
+            readErrors.logs = cause instanceof Error ? cause.message : 'Unable to load server logs';
+            if (logsRefreshQueued) continue;
+            throw cause;
+          }
         }
-        if (!batch.hasMore) break;
-      }
-      logCursor = cursor;
-      if (reset) {
-        logs.set(received.slice(-maxClientLogLines));
-      } else if (received.length > 0) {
-        logs.update((current) => [...current, ...received].slice(-maxClientLogLines));
-      }
-      error = '';
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to load server logs';
-    } finally {
-      logsInFlight = false;
+      })().finally(() => {
+        logsRefreshPromise = undefined;
+        if (logsRefreshQueued && !disposed && document.visibilityState === 'visible') void refreshLogs();
+      });
     }
+    return strict ? logsRefreshPromise : logsRefreshPromise.catch(() => {});
+  }
+
+  function refreshPreparation(strict = false): Promise<void> {
+    if (disposed) return strict ? Promise.reject(new ObsoleteReadError()) : Promise.resolve();
+    preparationRefreshQueued = true;
+    if (!preparationRefreshPromise) {
+      preparationRefreshPromise = (async () => {
+        while (preparationRefreshQueued) {
+          preparationRefreshQueued = false;
+          const scope = live.captureRead();
+          const epoch = preparationReadEpoch;
+          try {
+            const refreshed = await getPreparation({
+              signal: scope.signal,
+              metadataObserver: (response) => epoch === preparationReadEpoch && scope.metadataObserver(response)
+            });
+            requireCurrent(scope);
+            if (epoch !== preparationReadEpoch) throw new ObsoleteReadError();
+            const progress = refreshed.preparation;
+            if (progress) lastPreparationAttempt = Math.max(lastPreparationAttempt, progress.attempt);
+            preparation.set(progress && progress.attempt < minimumPreparationAttempt ? null : progress);
+            readErrors.preparation = '';
+          } catch (cause) {
+            if (retryObsolete(cause, scope) || (!disposed && epoch !== preparationReadEpoch && document.visibilityState === 'visible')) { preparationRefreshQueued = true; continue; }
+            requireCurrent(scope);
+            if (isObsoleteReadError(cause)) throw cause;
+            readErrors.preparation = cause instanceof Error ? cause.message : 'Unable to load preparation progress';
+            if (preparationRefreshQueued) continue;
+            throw cause;
+          }
+        }
+      })().finally(() => {
+        preparationRefreshPromise = undefined;
+        if (preparationRefreshQueued && !disposed && document.visibilityState === 'visible') void refreshPreparation();
+      });
+    }
+    return strict ? preparationRefreshPromise : preparationRefreshPromise.catch(() => {});
+  }
+
+  function invalidatePreparationRead(newAttempt = false) {
+    preparationReadEpoch++;
+    preparation.set(null);
+    if (newAttempt) minimumPreparationAttempt = lastPreparationAttempt + 1;
   }
 
   async function refreshAll() {
-    loading.set(true);
-    await Promise.all([refreshInstance(), refreshRuntime(), refreshLogs()]);
-    loading.set(false);
+    if (disposed) return;
+    refreshing = true;
+    try { await Promise.all([refreshInstance(), refreshRuntime(), refreshPreparation(), refreshLogs()]); }
+    finally { if (!disposed) refreshing = false; }
   }
 
   function openQuickSetup(action: SetupAction) {
@@ -289,25 +420,29 @@
   }
 
   async function refreshLiveState() {
-    await Promise.all([refreshRuntime(), refreshLogs()]);
+    await Promise.all([refreshRuntime(), refreshPreparation(), refreshLogs()]);
   }
 
   async function serverAction(action: 'start' | 'stop', reserved = false) {
     if (!reserved && get(actionPending)) return false;
     if (!reserved) actionPending.set(true);
     if (action === 'start') {
+      invalidatePreparationRead(true);
       logGeneration++;
       logCursor = 0;
+      logSnapshotNeeded = true;
       suppressNextLogReset = true;
       logs.set([]);
     }
     try {
       await runServerAction(action);
+      if (action === 'start') invalidatePreparationRead();
       await Promise.all([refreshLiveState(), refreshInstance()]);
       return true;
     } catch (cause) {
+      if (action === 'start') invalidatePreparationRead();
       error = cause instanceof Error ? cause.message : 'Server action failed';
-      await Promise.all([refreshRuntime(), refreshInstance()]);
+      await Promise.all([refreshRuntime(), refreshPreparation(), refreshInstance()]);
       return false;
     } finally {
       actionPending.set(false);
@@ -316,15 +451,19 @@
 
   async function prepareInstance() {
     actionPending.set(true);
+    invalidatePreparationRead(true);
     try {
       const operation = requestInstancePreparation();
       void refreshRuntime();
+      void refreshPreparation();
       await operation;
-      await Promise.all([refreshRuntime(), refreshInstance()]);
+      invalidatePreparationRead();
+      await Promise.all([refreshRuntime(), refreshPreparation(), refreshInstance()]);
       return true;
     } catch (cause) {
+      invalidatePreparationRead();
       error = cause instanceof Error ? cause.message : 'Instance preparation failed';
-      await Promise.all([refreshRuntime(), refreshInstance()]);
+      await Promise.all([refreshRuntime(), refreshPreparation(), refreshInstance()]);
       return false;
     } finally {
       actionPending.set(false);
@@ -395,6 +534,7 @@
   const context: ServerContext = {
     instance,
     runtime,
+    preparation,
     logs,
     loading,
     actionPending,
@@ -405,6 +545,8 @@
     initializeInstance,
     reviewInstanceImport,
     confirmInitialization,
+    getServerEpoch: () => live.serverEpoch,
+    captureLiveRead: () => live.captureRead(),
     prepareInstance,
     serverAction,
     sendCommand
@@ -423,24 +565,28 @@
   });
 
   onMount(() => {
-    refreshAll();
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refreshLiveState();
-    };
-    const runtimeTimer = window.setInterval(refreshWhenVisible, 2000);
-    const instanceTimer = window.setInterval(refreshInstance, 30000);
-    document.addEventListener('visibilitychange', refreshWhenVisible);
-    window.addEventListener('focus', refreshWhenVisible);
-    window.addEventListener('pageshow', refreshWhenVisible);
+    live.setVisible(document.visibilityState === 'visible');
+    live.start();
+    const instanceTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') live.requestSync(['instance']);
+    }, 30000);
     return () => {
-      window.clearInterval(runtimeTimer);
+      disposed = true;
+      live.dispose();
       window.clearInterval(instanceTimer);
-      document.removeEventListener('visibilitychange', refreshWhenVisible);
-      window.removeEventListener('focus', refreshWhenVisible);
-      window.removeEventListener('pageshow', refreshWhenVisible);
     };
   });
+
+  function visibilityChanged() {
+    const visible = document.visibilityState === 'visible';
+    live.setVisible(visible);
+    if (visible) live.requestSync();
+  }
+  function refreshWhenVisible() { if (document.visibilityState === 'visible') live.requestSync(); }
 </script>
+
+<svelte:document onvisibilitychange={visibilityChanged} />
+<svelte:window onfocus={refreshWhenVisible} onpageshow={refreshWhenVisible} />
 
 <svelte:head><title>{$instance.name} | Rootlet</title></svelte:head>
 
@@ -468,16 +614,17 @@
     </div>
     <div class="topbar-actions">
       <button class="icon-button" aria-label="Refresh" title="Refresh" onclick={refreshAll}>
-        <RefreshCw size={17} class={$loading ? 'spinning' : ''} />
+        <RefreshCw size={17} class={$loading || refreshing ? 'spinning' : ''} />
       </button>
+      <span data-live-status={transportStatus} style="font-size:9px; color:var(--muted); white-space:nowrap" role="status" title="Live data transport">{transportStatus === 'live' ? 'LIVE' : transportStatus === 'fallback' ? 'HTTP FALLBACK' : transportStatus === 'paused' ? 'PAUSED' : 'CONNECTING'}</span>
       <div class={['status-pill', { online: isOnline, busy: isBusy }]}>
         <span class="status-dot"></span>{$runtime.status.toUpperCase()}
       </div>
     </div>
   </header>
 
-  {#if error}
-    <button class="error-banner" onclick={() => (error = '')} aria-label="Dismiss error"><span>{error}</span><span>Dismiss</span></button>
+  {#if displayedError}
+    <button class="error-banner" onclick={() => { error = ''; readErrors = { instance: '', runtime: '', logs: '', preparation: '' }; }} aria-label="Dismiss error"><span>{displayedError}</span><span>Dismiss</span></button>
   {/if}
 
   <main class="workspace">
@@ -521,7 +668,7 @@
         </div>
         <button class={['power-button', { stop: canStop }]} title={isRunning ? canStop ? 'Stop the Instance' : 'The process is not currently owned by Rootlet.' : startDisabledReason} disabled={$actionPending || $runtime.status === 'stopping' || (isRunning ? !canStop : !canStart)} onclick={handlePowerAction}>
           {#if $runtime.status === 'preparing'}
-            <RefreshCw size={14} class="spinning" /> Preparing {$runtime.preparation?.percent ?? 0}%
+            <RefreshCw size={14} class="spinning" /> Preparing {$preparation?.state === 'running' ? $preparation.percent : 0}%
           {:else if $runtime.status === 'starting'}
             <RefreshCw size={14} class="spinning" /> Starting
           {:else if $runtime.status === 'stopping'}
@@ -541,8 +688,8 @@
         <section class="info-card players-card panel-frame">
           <div class="card-heading">
             <div><span class="section-label">Live roster</span><h2>Players</h2></div>
-            <span class={['count-badge', { unavailable: !$runtime.rcon.connected }]}>
-              {$runtime.rcon.connected ? `${$runtime.rcon.playerCount}/${$runtime.rcon.maxPlayers || $runtime.maxPlayers}` : 'NO RCON'}
+            <span class={['count-badge', { unavailable: !$runtime.rcon.connected || !$runtime.rcon.playersKnown }]}>
+              {$runtime.rcon.connected ? $runtime.rcon.playersKnown ? `${$runtime.rcon.playerCount}/${$runtime.rcon.maxPlayers || $runtime.maxPlayers}` : 'UNKNOWN' : 'NO RCON'}
             </span>
           </div>
           <div class="players-list">
@@ -550,6 +697,8 @@
               <div class="empty-players"><UsersRound size={26} /><span>Live roster unavailable</span><small>Player data requires RCON, but the server can run without it.</small></div>
             {:else if !$runtime.rcon.connected}
               <div class="empty-players"><UsersRound size={26} /><span>Live roster unavailable</span><small>Waiting for the RCON connection.</small></div>
+            {:else if !$runtime.rcon.playersKnown}
+              <div class="empty-players"><UsersRound size={26} /><span>Player data unavailable</span><small>RCON is connected, but its player-list response could not be read.</small></div>
             {:else if $runtime.players.length > 0}
               {#each $runtime.players as playerName (playerName)}
                 <div class="player-row"><div class="avatar">{playerName.slice(0, 2).toUpperCase()}</div><strong>{playerName}</strong></div>
@@ -658,6 +807,7 @@
   <PreparationPreviewDialog
     instance={$instance}
     runtime={$runtime}
+    progress={$preparation}
     preparing={$actionPending}
     onClose={() => (preparationOpen = false)}
     onPrepare={prepareInstance}

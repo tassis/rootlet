@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,18 +51,35 @@ func serve(command *cobra.Command, root, listen, version string) error {
 		return fmt.Errorf("initialize HTTP application: %w", err)
 	}
 
-	server := &http.Server{
-		Addr:              listen,
-		ReadHeaderTimeout: 5 * time.Second,
+	parent := command.Context()
+	if parent == nil {
+		parent = context.Background()
 	}
-
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	return listenApplication(command, ctx, application, listen, version)
+}
+
+func listenApplication(command *cobra.Command, ctx context.Context, application *app.Application, listen, version string) error {
 	listener, err := net.Listen("tcp", listen)
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", listen, err)
+		cleanup, stop := context.WithTimeout(context.Background(), shutdownBudget)
+		defer stop()
+		return errors.Join(fmt.Errorf("listen on %s: %w", listen, err), application.Close(cleanup))
 	}
-	server.Handler = allowedHostHandler(application.Handler, listener.Addr())
+	return serveApplication(command, ctx, application, listener, version)
+}
+
+const shutdownBudget = 10 * time.Second
+
+func serveApplication(command *cobra.Command, ctx context.Context, application *app.Application, listener net.Listener, version string) error {
+	defer listener.Close()
+	if err := application.StartLiveUpdates(ctx); err != nil {
+		cleanup, stop := context.WithTimeout(context.Background(), shutdownBudget)
+		defer stop()
+		return errors.Join(fmt.Errorf("start live updates: %w", err), application.Close(cleanup))
+	}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: allowedHostHandler(application.Handler, listener.Addr())}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -71,20 +89,73 @@ func serve(command *cobra.Command, root, listen, version string) error {
 	fmt.Fprintf(command.OutOrStdout(), "Rootlet %s is managing %s\n", version, application.Manager.Root())
 	fmt.Fprintf(command.OutOrStdout(), "Open http://%s\n", listener.Addr())
 
+	var serveErr error
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve HTTP: %w", err)
+			serveErr = fmt.Errorf("serve HTTP: %w", err)
 		}
-		return nil
 	case <-ctx.Done():
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer shutdownCancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("graceful shutdown: %w", err)
-		}
-		return nil
 	}
+	cleanup, stop := shutdownContext(command.Context())
+	defer stop()
+	return errors.Join(serveErr, shutdownApplication(cleanup, application, server))
+}
+
+func shutdownApplication(ctx context.Context, application *app.Application, server *http.Server) error {
+	return shutdownApplicationWithin(ctx, application, server, shutdownBudget)
+}
+
+func shutdownApplicationWithin(ctx context.Context, application *app.Application, server *http.Server, httpBudget time.Duration) error {
+	// Reserve the final fifth for cancellation/drain after a forced close,
+	// instead of spending the entire budget waiting for graceful handlers.
+	deadline := time.Now().Add(httpBudget)
+	if outer, ok := ctx.Deadline(); ok && outer.Before(deadline) {
+		deadline = outer
+	}
+	budget, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	grace, stopGrace := context.WithDeadline(budget, time.Now().Add(time.Until(deadline)*4/5))
+	defer stopGrace()
+	stopErr := application.StopLiveUpdates(budget)
+	shutdownErr := server.Shutdown(grace)
+	var forcedErr error
+	if shutdownErr != nil {
+		forcedErr = server.Close()
+		shutdownErr = fmt.Errorf("graceful HTTP shutdown: %w", shutdownErr)
+	}
+	drainErr := application.Drain(budget)
+	if drainErr != nil && ctx.Err() != nil {
+		// The original deadline/cancellation already forced HTTP closed. Give
+		// canceled handlers a bounded chance to finish before stopping a game
+		// which one of those handlers may have just started.
+		recovery, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		retryErr := application.Drain(recovery)
+		stop()
+		if retryErr == nil {
+			return errors.Join(stopErr, shutdownErr, forcedErr, drainErr, application.Close(ctx))
+		}
+		drainErr = errors.Join(drainErr, retryErr)
+	}
+	if drainErr != nil {
+		return errors.Join(stopErr, shutdownErr, forcedErr, drainErr)
+	}
+	// HTTP is quiescent; a late admitted Start has now published its handle.
+	// Do not spend the game's configured stop grace out of HTTP's 10s budget.
+	return errors.Join(stopErr, shutdownErr, forcedErr, application.Close(ctx))
+}
+
+// Signal/caller cancellation requests graceful cleanup rather than immediately
+// canceling it. Preserve an explicit original deadline, including an expired one.
+func shutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		return context.Background(), func() {}
+	}
+	cleanup := context.WithoutCancel(parent)
+	if deadline, ok := parent.Deadline(); ok {
+		return context.WithDeadline(cleanup, deadline)
+	}
+	return cleanup, func() {}
 }
 
 func requireLoopbackAddress(address string) error {

@@ -10,6 +10,24 @@ const deferred = () => {
 };
 const confirmed = { configuration: { state: 'valid', exists: true, revision: 'saved', definition: { kind: 'minecraft-java' } }, readiness: [] };
 
+test('only the exact completed confirmation can enter authority revalidation; it stays frozen until a read resolves conflict', async () => {
+  const draft = newOnboardingDraft({ kind: 'generic-server', method: 'exec' });
+  const session = createDraftSession(draft, () => {});
+  let writes = 0;
+  const saved = await session.submit(async () => { writes++; return confirmed; }, async () => null);
+  assert.equal(session.state.status, 'initialized');
+  assert.equal(session.reset(draft), false);
+  assert.equal(session.invalidateConfirmation({ ...confirmed }), false);
+  assert.equal(session.invalidateConfirmation(saved), true);
+  assert.equal(session.state.status, 'uncertain');
+  await session.submit(async () => { writes++; return confirmed; }, async () => null);
+  assert.equal(writes, 1, 'Revalidation must not automatically retry the write.');
+  await session.checkAuthority(async () => null);
+  assert.equal(session.state.status, 'editing');
+  assert.equal(session.state.draft, draft);
+  assert.ok(session.state.error.includes('authority changed'));
+});
+
 test('Managed recommendations fill empty untouched fields without replacing input or cleared shared arguments', () => {
   const initial = newOnboardingDraft({ kind: 'minecraft-java' });
   const description = { groups: [{ fields: [

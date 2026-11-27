@@ -58,7 +58,7 @@
   const identityLocked = $derived(Boolean(document?.identityLocked));
   const fixedTargetTitle = 'The launch target is fixed after setup or execution starts.';
   const gameConfig = $derived(minecraftIdentity(definition));
-  const { initializeInstance } = getContext<ServerContext>(serverContextKey);
+  const { initializeInstance, getServerEpoch } = getContext<ServerContext>(serverContextKey);
   const runtimePolicy = $derived(local?.java?.runtime ?? 'auto');
   const editorTitle = $derived(requestedSection === 'identity' ? 'Edit Instance name' : 'Edit execution');
   const externallyChanged = $derived(Boolean(document?.revision && instance.configuration.revision && document.revision !== instance.configuration.revision));
@@ -245,6 +245,7 @@
     const request = ++saveRequest;
     const section = requestedSection;
     const notifySaved = onSaved;
+    const serverEpoch = getServerEpoch();
     const ownsSave = () => !disposed && request === saveRequest && epoch === editorEpoch &&
       page.url.pathname === '/instance' && requestedSection === section;
     const update = {
@@ -260,10 +261,11 @@
     try {
       const saved = await saveInstanceConfiguration(update);
       persisted = true;
-      if (!ownsSave()) {
+      if (!ownsSave() || !serverEpoch || saved.writeSourceEpoch !== serverEpoch || serverEpoch !== getServerEpoch()) {
         // The write happened, but its old payload must not replace newer authority
         // or manipulate another editor. Refresh global state from the server.
         await notifySaved();
+        if (ownsSave()) notice = 'Submitted settings were saved before Rootlet reconnected. Reload latest before continuing.';
         return;
       }
       if (!currentAuthorityMatches(update.revision, saved.revision)) {
@@ -273,8 +275,6 @@
         if (ownsSave()) notice = 'Submitted settings were saved, but configuration changed again. Reload latest before continuing.';
         return;
       }
-      document = saved;
-      baseline = configurationBaseline(saved);
       // Keep the parent revision frozen until confirmation/refresh finishes;
       // otherwise our own successful revision change can dispose this editor.
       try {
@@ -283,10 +283,12 @@
         if (ownsSave()) notice = 'Configuration was saved. Refresh the Instance to update readiness.';
       }
       if (!ownsSave()) return;
-      if (!currentAuthorityMatches(saved.revision)) {
+      if (serverEpoch !== getServerEpoch() || !currentAuthorityMatches(saved.revision)) {
         notice = 'Submitted settings were saved, but configuration changed again. Reload latest before continuing.';
         return;
       }
+      document = saved;
+      baseline = configurationBaseline(saved);
       if (snapshot() === submitted) {
         closeEditor(false);
       } else {

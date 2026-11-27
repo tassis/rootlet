@@ -1,6 +1,6 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { onDestroy, untrack } from 'svelte';
+  import { getContext, onDestroy, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { AlertTriangle, Box, Check, FileInput, Gamepad2, HardDrive, Rocket, Terminal, X } from '@lucide/svelte';
   import JavaRuntimeLibrary from '#components/JavaRuntimeLibrary.svelte';
@@ -33,7 +33,8 @@
   } from '#lib/onboarding-draft.js';
   import { onboardingEntryPhase, transitionOnboarding } from '#lib/onboarding-flow.js';
   import type { OnboardingDescription, OnboardingDraft, OnboardingField, ProviderDescriptor } from '#lib/onboarding.ts';
-  import type { Diagnostic, Instance, Runtime } from '#lib/rootlet.ts';
+  import { serverContextKey, type Diagnostic, type Instance, type Runtime, type ServerContext } from '#lib/rootlet.ts';
+  import { ObsoleteReadError, isObsoleteReadError } from '#lib/api/client.ts';
 
   let { instance, runtime, loading, restart = false, initialImport, onRefresh, onConfigurationSaved, onGuidedInitialized, onDraftSaved }: {
     instance: Instance; runtime: Runtime; loading: boolean; restart?: boolean; initialImport?: InstanceImportPreview;
@@ -43,6 +44,7 @@
   } = $props();
 
   const session = createDraftSession(newOnboardingDraft({ kind: '', method: 'script' }), (next) => { flow = next; });
+  const { getServerEpoch, captureLiveRead } = getContext<ServerContext>(serverContextKey);
   let flow = $state.raw(session.state);
   let phaseOverride = $state<'hidden' | 'prompt' | 'detected' | 'guided'>();
   let providers = $state.raw<ProviderDescriptor[]>([]);
@@ -330,7 +332,9 @@
   }
 
   async function readAuthority(): Promise<BootstrapConfirmation | null> {
-    const configuration = await getInstanceConfiguration();
+    const scope = captureLiveRead();
+    const configuration = await getInstanceConfiguration(scope);
+    if (!scope.isCurrent()) throw new ObsoleteReadError();
     if (configuration.state === 'absent' && !configuration.exists) return null;
     if (configuration.state !== 'valid' || !configuration.exists) throw new Error('Local authority needs attention.');
     if (submittedUpdate && (configuration.revision === submittedUpdate.revision || !draftMatchesConfiguration(submittedUpdate.draft, configuration))) {
@@ -338,12 +342,36 @@
       return null;
     }
     // A failed readiness refresh cannot undo confirmed local authority.
-    const refreshed = await getInstance().catch(() => undefined);
-    return { configuration, readiness: refreshed?.readiness ?? null };
+    const refreshed = await getInstance(false, scope).catch((cause) => {
+      if (!scope.isCurrent() || isObsoleteReadError(cause)) throw new ObsoleteReadError();
+      return undefined;
+    });
+    if (!scope.isCurrent()) throw new ObsoleteReadError();
+    return { configuration, readiness: refreshed?.readiness ?? null, writeSourceEpoch: getServerEpoch() };
   }
 
   async function finish(confirmation: BootstrapConfirmation | undefined) {
     if (!confirmation) return;
+    const current = (value: BootstrapConfirmation) => {
+      const known = instance.configuration.revision;
+      return Boolean(value.writeSourceEpoch && value.writeSourceEpoch === getServerEpoch() && (!known || known === value.configuration.revision || known === submittedUpdate?.revision));
+    };
+    if (!current(confirmation)) {
+      session.invalidateConfirmation(confirmation);
+      const canonical = await session.checkAuthority(readAuthority);
+      if (!canonical || !current(canonical)) {
+        if (canonical) session.invalidateConfirmation(canonical);
+        authorityConflict = true;
+        providerError = 'Rootlet reconnected after saving. Reload the saved Instance before continuing.';
+        const scope = captureLiveRead();
+        const latest = await getInstanceConfiguration(scope).catch(() => undefined);
+        if (!disposed && scope.isCurrent() && latest) configuration = latest;
+        refreshDraftData();
+        await onRefresh();
+        return;
+      }
+      confirmation = canonical;
+    }
     transition('complete');
     onConfigurationSaved();
     if (submittedUpdate?.updating) onDraftSaved(confirmation);
@@ -357,6 +385,7 @@
     authorityConflict = false;
     submittedUpdate = { revision: configuration?.revision ?? null, draft: snapshot, updating: Boolean(configuration?.revision) };
     const update = submittedUpdate;
+    const serverEpoch = getServerEpoch();
     let request: InstanceBootstrapRequest;
     if (imported?.source === 'root') {
       request = { source: 'root', draft: snapshot, manifestRevision: imported.manifestRevision ?? '' };
@@ -365,9 +394,14 @@
     } else {
       request = { source: 'guided', draft: snapshot };
     }
-    const saveDraft = () => {
-      if (update.updating && update.revision) return saveInstanceDraft(update.revision, snapshot);
-      return bootstrapInstance(request);
+    const saveDraft = async () => {
+      const saved = update.updating && update.revision ? await saveInstanceDraft(update.revision, snapshot) : await bootstrapInstance(request);
+      if (!serverEpoch || saved.writeSourceEpoch !== serverEpoch || serverEpoch !== getServerEpoch()) {
+        const current = await readAuthority();
+        if (!current) throw new Error('Rootlet reconnected after saving; the latest Instance needs review.');
+        return current;
+      }
+      return saved;
     };
     await finish(await session.submit(saveDraft, readAuthority));
   }

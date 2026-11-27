@@ -1,0 +1,51 @@
+version: 1
+plan: .ramblings/plans/2026-11-27-owned-server-shutdown.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 三項Tasks實作與驗收完成；本輪依使用者明確要求整理提交。無push／deploy、既有服務或paused mission變更。
+blockers: []
+decisions:
+  authorization: explicit_user_selected_stop_owned_game_on_rootlet_exit
+  close_contract: full_ordered_shutdown_replaces_resource_only_policy
+  shutdown_contract: drain_admitted_actions_then_stop_owned_game_then_close_console
+  signals: [SIGINT, SIGTERM]
+  http_drain_budget_seconds: 10
+  game_grace_budget: configured_stop_policy_timeout
+  forced_reap_budget_seconds: 5
+  external_rcon_only: never_stop
+  publication: explicit_user_requested_commit_only_no_push_deploy
+tasks:
+  - id: 1
+    title: Owned停止與實際退出等待
+    status: completed
+    depends_on: []
+    evidence:
+      - Added retained per-launch processCompletion record published atomically with the owned handle; existing sole Wait goroutine closes done only after ownership/staging cleanup, final state and logs. No-PID shutdown still joins a pending record, without inferring ownership from RCON.
+      - Shared immutable stopRequest captures handle/input/policy/provider/deadline and transitions stopping under Manager.mu. Ordinary HTTP Stop keeps watchdog/rollback semantics; Shutdown dispatches the captured request without another watchdog, joins an existing stop without another command, preserves stopping on delivery failure and escalates immediately for failed terminate delivery.
+      - Configured/caller deadline callback closes captured stdin before signaling the captured process tree; callback joined before return. Successful force still reports cause; ErrShutdownIncomplete prevents resource close if ownership cannot be confirmed. Private signal fault seam tests failed force delivery without replacing production process ownership.
+      - Real POSIX fixtures pass stdin/TERM graceful-exit gates, configured1s timeout, cancellation with full unread1MiB stdin, failed force bounded5s incomplete recovery, existing Stop join, ordinary Stop race with one quit, natural exit during captured dispatch, failed TERM immediate force, input-close ordering, RCON stop/fallback/cancellation, external RCON-only no stop, and no-PID completion join.
+      - Focused go test -race ./internal/lifecycle ./internal/app ./internal/cli -count=1 -timeout=60s passed after review corrections. Review identified recapture/status rollback and force/input-order hazards; all now have narrow corrections and regression assertions. OS ownership signal/cleanup syscalls are assumed promptly returning; no Windows execution claim.
+  - id: 2
+    title: Application與CLI關閉順序
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Replanned to upgrade existing Application.Close to full ordered shutdown rather than add a competing resource-only terminal API; this deliberately replaces the user-superseded keep-game policy. Close serializes terminal callers, Drain ends streams/observations and waits admitted actions, Manager shutdown/reap precedes shared Console close; timeout permits retry without early close.
+      - Actual application HTTP Start held inside a Hook after preflight had no PID when Close sealed admission; after Hook release it produced a process, which Close stopped and reaped before Console close. Separate graceful-stop gate proves concurrent Close times out without interrupting the first stop; Console closes exactly once after process exit. Original keep-game test is updated to the accepted policy.
+      - CLI handles SIGINT and SIGTERM, preserves original command deadlines while detaching cancellation for cleanup, retains HTTP10s80/20 graceful/force drain and gives the game its independent configured grace. An already-expired caller allows bounded5s cancellation drain before immediate game force/reap; failures are retained, not called graceful success.
+      - CLI test shrinks only HTTP budget to50ms while a real game needs200ms to finish, proving HTTP budget does not prematurely kill it. Expired-deadline cleanup reaps an actual owned process; context tests preserve explicit deadlines without inheriting cancellation. Existing forced HTTP Hook cancellation, listen/Serve failure and SSE shutdown tests pass with race instrumentation.
+      - README documents accepted shutdown order, owned-only scope, configured stop policy, supervisor allowance, forced recovery/error behavior, SIGKILL/crash limitations and Windows graceful signal limitation. It also updates stale polling wording to current independent SSE snapshot behavior; no frontend authored source change.
+  - id: 3
+    title: 整合驗收與清理
+    status: completed
+    depends_on: [2]
+    evidence:
+      - Final make test passed all Go suites plus65 frontend tests,24 explicit opt-in browser skips, zero svelte-check errors/warnings and the static SPA build. go vet ./... passed. No authored frontend source changed in this shutdown follow-up; browser skips are not new DOM evidence.
+      - Full race suites passed lifecycle/app/cli/httpapi/integration/rcon/process/settings/serverconfig/serverstate, count1 and90s package timeout. Four critical natural-exit/captured-dispatch, ordinary Stop race, failed terminate and stdin-before-force cases additionally passed20 repeated race runs.
+      - Rebuilt native Rootlet after the latest SPA build. ROOTLET_SHUTDOWN_BINARY opt-in compiled-binary test passed all3 signal scenarios, then passed3 repeated race-instrumented harness runs for9 actual scenarios —SIGINT and SIGTERM each produced the owned shell graceful-stop marker before Rootlet exit; ignored-stop SIGTERM forced cleanup at about1.02s, exited nonzero and reported forced shutdown. Each run verified game PID ESRCH and TCP listener refused after Rootlet exited.
+      - Blackbox fixtures used only new test roots and dynamic loopback ports. Final audit found no live-updates/baseline test binary and no listener on any of the9 reported signal-test ports; each fixture's process group was reaped by Rootlet and awaited by the harness. Existing user services and prior browser sessions were untouched.
+      - Windows amd64 cross-build succeeded with the same source, including SIGTERM registration. This is compile evidence only, not Windows process execution. Native POSIX shell/RCON-fixture evidence does not establish real Minecraft save/exit behavior or actual Java installation; those remain unclaimed.
+      - Independent bounded lifecycle/application/CLI review closed approved after concrete corrections for immutable captured dispatch, natural exit and Stop races, failed graceful TERM, stdin-close ordering, completion publication, terminal serialization and stopping-state preservation. All review closure tests and final resource audit passed; no material source blocker remains.
+      - README and plan document shutdown ownership/order, separate HTTP/configured-game grace, bounded recovery beyond caller deadline and force/nonzero-error behavior. Earlier keep-game policy is explicitly superseded by the user's selected behavior; no external RCON-only stop right is introduced.
+      - git diff --check and explicit whitespace checks for every untracked artifact/source/test passed. HEAD remains33020ce28307e7995d50096a0bcfe346698f1cd2. Existing SSE/progress work preserved; no dependency manifests/lockfiles/embed source, persistence/revision/identity/log-cursor formats, paused mission, commit/push/deploy or existing service changes.

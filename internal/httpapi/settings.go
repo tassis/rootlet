@@ -19,10 +19,18 @@ type applicationSettingsInput struct {
 	}
 }
 
-type applicationSettingsHandler struct{ store *rootsettings.Store }
+type applicationSettingsHandler struct {
+	store   applicationSettingsStore
+	changed func()
+}
 
-func registerApplicationSettings(api huma.API, settingsStore *rootsettings.Store) {
-	h := &applicationSettingsHandler{store: settingsStore}
+type applicationSettingsStore interface {
+	Load() (rootsettings.Document, error)
+	Update(string, string) (rootsettings.Document, error)
+}
+
+func registerApplicationSettings(api huma.API, settingsStore *rootsettings.Store, changed func()) {
+	h := &applicationSettingsHandler{store: settingsStore, changed: changed}
 	huma.Get(api, "/api/v1/settings", h.get)
 	huma.Put(api, "/api/v1/settings", h.update)
 }
@@ -37,6 +45,11 @@ func (h *applicationSettingsHandler) get(ctx context.Context, input *struct{}) (
 
 func (h *applicationSettingsHandler) update(ctx context.Context, input *applicationSettingsInput) (*applicationSettingsOutput, error) {
 	settings, err := h.store.Update(input.Body.Java.ManagedDirectory, input.Body.Revision)
+	if settings.Revision != "" && settings.Revision != input.Body.Revision {
+		notifyInstanceMutation(h.changed, nil) // Commit provenance overrides error classification.
+	} else if err != nil {
+		notifyInstanceMutation(h.changed, err)
+	}
 	if err != nil {
 		return nil, settingsAPIError(err)
 	}

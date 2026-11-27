@@ -19,13 +19,19 @@ type instanceHandler struct {
 	providers ProviderDependencies
 }
 
-type instanceOutput struct{ Body lifecycle.InstanceSnapshot }
+type instanceOutput struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Opaque identity of the Manager producing this snapshot."`
+	Body        lifecycle.InstanceSnapshot
+}
 
 type instanceInput struct {
 	InspectManifest bool `query:"inspectManifest"`
 }
 
-type instanceConfigurationOutput struct{ Body configurationView }
+type instanceConfigurationOutput struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Manager which read or committed this configuration."`
+	Body        configurationView
+}
 
 // The HTTP view cannot serialize private acquisition or provider authority,
 // even if a future LocalState field is added without updating the sanitizer.
@@ -79,7 +85,8 @@ type instanceDraftInput struct {
 }
 
 type instanceBootstrapOutput struct {
-	Body struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Manager which committed this write; not a substitute for its revision."`
+	Body        struct {
 		Configuration configurationView          `json:"configuration"`
 		Readiness     []lifecycle.ReadinessCheck `json:"readiness"`
 	}
@@ -127,7 +134,7 @@ func (h *instanceHandler) getInstance(ctx context.Context, input *instanceInput)
 	if input.InspectManifest {
 		snapshot = h.manager.InstanceWithManifestInspection()
 	}
-	return &instanceOutput{Body: sanitizedInstance(snapshot)}, nil
+	return &instanceOutput{ServerEpoch: h.manager.ServerEpoch(), Body: sanitizedInstance(snapshot)}, nil
 }
 
 func (h *instanceHandler) getConfiguration(ctx context.Context, input *struct{}) (*instanceConfigurationOutput, error) {
@@ -139,7 +146,7 @@ func (h *instanceHandler) getConfiguration(ctx context.Context, input *struct{})
 	if err != nil {
 		return nil, huma.Error500InternalServerError("Provider configuration could not be projected safely.")
 	}
-	return &instanceConfigurationOutput{Body: configurationResponse(visible)}, nil
+	return &instanceConfigurationOutput{ServerEpoch: h.manager.ServerEpoch(), Body: configurationResponse(visible)}, nil
 }
 
 func (h *instanceHandler) updateConfiguration(ctx context.Context, input *instanceConfigurationInput) (*instanceConfigurationOutput, error) {
@@ -159,7 +166,7 @@ func (h *instanceHandler) updateConfiguration(ctx context.Context, input *instan
 	if err != nil {
 		return nil, huma.Error500InternalServerError("Provider configuration could not be projected safely.")
 	}
-	return &instanceConfigurationOutput{Body: configurationResponse(visible)}, nil
+	return &instanceConfigurationOutput{ServerEpoch: h.manager.ServerEpoch(), Body: configurationResponse(visible)}, nil
 }
 
 func (h *instanceHandler) previewImport(ctx context.Context, input *instanceImportInput) (*instanceImportOutput, error) {
@@ -236,7 +243,7 @@ func (h *instanceHandler) bootstrap(ctx context.Context, input *instanceBootstra
 	if err != nil {
 		return nil, huma.Error500InternalServerError("Initialization was saved, but its public configuration could not be loaded. Refresh instance state.")
 	}
-	output := &instanceBootstrapOutput{}
+	output := &instanceBootstrapOutput{ServerEpoch: h.manager.ServerEpoch()}
 	output.Body.Configuration = configurationResponse(result.Configuration)
 	output.Body.Readiness = sanitizedInstance(lifecycle.InstanceSnapshot{Readiness: result.Readiness}).Readiness
 	return output, nil
@@ -277,7 +284,7 @@ func (h *instanceHandler) updateDraft(ctx context.Context, input *instanceDraftI
 	if err != nil {
 		return nil, huma.Error500InternalServerError("The saved configuration could not be projected safely.")
 	}
-	output := &instanceBootstrapOutput{}
+	output := &instanceBootstrapOutput{ServerEpoch: h.manager.ServerEpoch()}
 	output.Body.Configuration = configurationResponse(visible)
 	output.Body.Readiness = sanitizedInstance(h.manager.Instance()).Readiness
 	return output, nil

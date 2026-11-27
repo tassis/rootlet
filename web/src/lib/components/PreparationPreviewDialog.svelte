@@ -1,16 +1,18 @@
 <script lang="ts">
   import { AlertTriangle, Box, Check, CircleDashed, Cpu, Gamepad2, MemoryStick, Minus, RefreshCw, X } from '@lucide/svelte';
-  import type { Instance, PreparationPlanStep, PreparationStep, Runtime } from '#lib/rootlet.ts';
+  import type { Instance, PreparationPlanStep, PreparationStep, PreparationProgress, Runtime } from '#lib/rootlet.ts';
 
   let {
     instance,
     runtime,
+    progress,
     preparing,
     onClose,
     onPrepare
   }: {
     instance: Instance;
     runtime: Runtime;
+    progress: PreparationProgress | null;
     preparing: boolean;
     onClose: () => void;
     onPrepare: () => Promise<boolean>;
@@ -27,18 +29,18 @@
     ? `${instance.launch.initialMemory || 'Default'} → ${instance.launch.maximumMemory || 'Default'}`
     : 'Runtime default');
   const javaVersion = $derived(instance.launch.javaVersion ? `Java ${instance.launch.javaVersion}` : 'Resolved during preparation');
-  const progress = $derived(runtime.preparation);
-  const progressPercent = $derived(progress?.percent ?? 0);
-  const indeterminateProgress = $derived(busy && (!progress || progressPercent <= 0));
+  const progressPercent = $derived(busy && progress?.state !== 'running' ? 0 : progress?.percent ?? 0);
+  const finalProgressUnavailable = $derived(completed && progress?.state !== 'succeeded');
+  const indeterminateProgress = $derived(finalProgressUnavailable || (busy && (!progress || progressPercent <= 0)));
   const planBlocked = $derived(instance.preparationPlan.some((step) => step.decision === 'blocked'));
   const visiblePlan = $derived.by((): Array<PreparationPlanStep | PreparationStep> => {
-    if (progress && runtime.status === 'preparing') return progress.steps;
+    if (progress?.state === 'running' && runtime.status === 'preparing') return progress.steps;
     if (progress && completed && progress.state === 'succeeded') return progress.steps;
     if (progress && failed && progress.state === 'failed' && !busy) return progress.steps;
     return instance.preparationPlan;
   });
   const currentAction = $derived(completed
-    ? progress?.currentAction || 'Preparation complete'
+    ? progress?.state === 'succeeded' ? progress.currentAction : 'Preparation complete'
     : progress?.state === 'running'
     ? progress.currentAction
     : submitting
@@ -107,6 +109,7 @@
   async function prepare() {
     if (busy || planBlocked || runtime.status !== 'offline') return;
     submitting = true;
+    completed = false;
     try {
       completed = await onPrepare();
     } finally {
@@ -131,8 +134,8 @@
     <div class="body">
       {#if busy || completed || (failed && progress?.state === 'failed')}
         <section class="progress" aria-live="polite">
-          <div><RefreshCw size={16} class={busy ? 'spin' : undefined} /><strong>{currentAction}</strong><b>{indeterminateProgress ? 'IN PROGRESS' : `${progressPercent}%`}</b></div>
-          <div class={['progress-track', { indeterminate: indeterminateProgress }]} role="progressbar" aria-label="Instance preparation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={indeterminateProgress ? undefined : progressPercent} aria-valuetext={indeterminateProgress ? `${currentAction} — progress is not yet measurable` : `${progressPercent}% — ${currentAction}`}>
+          <div><RefreshCw size={16} class={busy ? 'spin' : undefined} /><strong>{currentAction}</strong><b>{finalProgressUnavailable ? 'COMPLETE' : indeterminateProgress ? 'IN PROGRESS' : `${progressPercent}%`}</b></div>
+          <div class={['progress-track', { indeterminate: indeterminateProgress && busy }]} role="progressbar" aria-label="Instance preparation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={indeterminateProgress ? undefined : progressPercent} aria-valuetext={finalProgressUnavailable ? 'Preparation complete; final progress snapshot unavailable' : indeterminateProgress ? `${currentAction} — progress is not yet measurable` : `${progressPercent}% — ${currentAction}`}>
             <span style:--progress={indeterminateProgress ? undefined : `${progressPercent}%`}></span>
           </div>
           <p>This percentage comes from completed backend operations and measured transfer bytes. It may stay at one value during verification, extraction, or installer work.</p>

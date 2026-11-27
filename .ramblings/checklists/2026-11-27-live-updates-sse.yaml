@@ -1,0 +1,202 @@
+version: 1
+plan: .ramblings/plans/2026-11-27-live-updates-sse.md
+brief: .ramblings/briefs/2026-11-27-live-updates-sse.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 八項Tasks實作與驗收完成；本輪依使用者明確要求整理提交，無push／部署或paused mission變更。後續進度通道與shutdown政策以各follow-up計畫為準。
+blockers: []
+decisions:
+  source: explicit_plan_request_after_accepted_sse_brief
+  planning_only: false
+  execution_authorization: explicit_user_start_implementation
+  baseline_commit: 33020ce28307e7995d50096a0bcfe346698f1cd2
+  commit_authorization: explicit_user_request_to_organize_and_commit
+  mission_context: product_foundation_paused_no_phase_resume
+  transport: huma_sse_invalidation_plus_existing_http_snapshots_and_actions
+  domains: [runtime, logs, instance]
+  resync: subscribe_before_initial_event_always_resnapshot_on_each_connection
+  event_identity: process_epoch_and_sequence_independent_of_log_cursor_and_revision
+  snapshot_identity: X-Rootlet-Epoch_header_on_instance_runtime_logs_matches_sse_serverEpoch
+  observation: one_server_owned_loop_independent_of_subscriber_count
+  normal_observation_seconds: 2
+  fresh_observation: independent_query_owner_context_waiter_cancellation_and_no_loop_dependency
+  query_timeout_seconds: 2
+  query_concurrency: one_executing_plus_one_coalesced_latest_desired_key
+  metadata_recheck_seconds: 30
+  shutdown_budget_seconds: 10
+  stream_write_deadline_seconds: 5
+  observation_backoff_seconds: [2, 4, 8, 16, 30]
+  event_coalesce_ms: 100
+  heartbeat_seconds: 15
+  stale_stream_seconds: 45
+  initial_handshake_timeout_seconds: 5
+  fallback_poll_seconds: 10
+  visible_instance_recheck_seconds: 30
+  background_behavior: close_stream_pause_automatic_reads_resync_on_visible
+  player_validity: explicit_rcon_playersKnown_distinguishes_empty_and_unknown
+  log_recovery: one_incremental_batch_then_retained_snapshot_on_hasMore_or_reset
+  log_incremental_batch_limit: 1
+  retained_log_snapshot_max_lines: 10000
+  log_snapshot_api: GET_instance_logs_with_snapshot_true_same_LogBatch_shape
+  log_snapshot_consistency: lines_and_cursor_atomic_reset_true_hasMore_false
+locked_requirements:
+  - no_implementation_before_user_execution_authorization
+  - preserve_static_spa_single_binary_no_external_services_or_new_dependencies
+  - no_generic_event_framework_or_replay_history
+  - commands_and_save_confirmation_remain_http_no_write_retries
+  - preserve_revision_cas_identity_process_ownership_and_editor_dirty_guards
+  - notifications_never_publish_private_configuration_or_secrets
+  - subscriber_pending_domains_bounded_merged_and_nonblocking_after_state_unlock
+  - failed_or_overlapping_reads_cannot_drop_pending_resynchronization
+  - new_server_epoch_invalidates_old_reads_and_resets_log_history
+  - http_only_fallback_detects_restart_with_snapshot_epoch_without_sse
+  - log_cursor_reset_restore_expiry_detected_and_recovered_by_retained_snapshot
+  - no_sixteen_page_or_continuous_backlog_catchup_loop
+  - log_snapshot_only_retained_memory_history_not_entire_disk_log
+  - apply_snapshot_and_cursor_together_only_after_success_and_owner_epoch_checks
+  - failed_snapshot_preserves_same_epoch_display_and_retries_snapshot_with_backoff
+  - runtime_get_does_not_query_rcon_or_inspect_provider
+  - action_preflight_retains_shared_fresh_observation
+  - waiter_cancellation_never_cancels_shared_query_or_waits_for_unstarted_loop
+  - stale_observation_results_rejected_after_runtime_provider_or_config_changes
+  - unknown_player_data_is_not_zero_or_a_fresh_old_roster
+  - hidden_pages_pause_automatic_reads_without_cancelling_submitted_writes
+  - cancel_observation_and_streams_before_http_drain_close_shared_console_only_after_handlers
+  - preserve_loopback_host_origin_safety_no_remote_exposure
+  - changed_svelte_files_require_docs_and_clean_autofixer
+  - cross_directory_frontend_imports_use_package_aliases
+  - opt_in_browser_skips_are_not_dom_evidence
+  - only_owned_roots_processes_and_browser_sessions_used_and_cleaned
+  - no_automatic_commit_push_deploy_or_paused_mission_changes
+planning_evidence:
+  - Read accepted brief and paused mission directly; single bounded maintenance plan, no new mission or phase activation.
+  - Main ref resolves to33020ce; actual execution baseline/status must be rechecked before Task1.
+  - Verified layout polling/coalescing/log cursor, request-driven Refresh and Runtime provider Inspect, lifecycle mutation and shared RCON client serialization, app/CLI ownership and existing fixtures.
+  - Reference review confirms pinned Huma v2.41.0 has sse.Register, send flushing and bounded write deadlines; existing server only sets ReadHeaderTimeout.
+  - Independent planning review completed with no remaining blocking findings after adding HTTP epoch recovery, shared-query cancellation/freshness, bounded key churn and two-stage shutdown contracts. No runtime, browser or race verification claimed in this planning turn.
+  - User subsequently accepted replacing long log catchup with one incremental batch followed by an atomic retained-history snapshot on reset/hasMore; brief/plan/checklist updated, with snapshot HTTP/backend/browser verification added. This follow-up is a planning revision, not product verification.
+tasks:
+  - id: 1
+    title: 執行基線與可控證據入口
+    status: completed
+    depends_on: []
+    evidence:
+      - Execution HEAD33020ce28307e7995d50096a0bcfe346698f1cd2 matches plan. Initial git status contains only the three untracked SSE planning artifacts; no source edits or external changes.
+      - Baseline npm test32 passed with15 opt-in browser skips; check zero errors/warnings and static SPA build passed. go test ./... passed before product edits.
+      - Svelte skills plus MCP list-sections/get-documentation read for lifecycle, state, derived, stores, context, navigation and state-management. agent-browser core workflow read before automation.
+      - Added reusable owned live-updates-browser measurement entry. Baseline binary /tmp/opencode/rootlet-sse-baseline on isolated root/port40849 recorded20,006ms visible idle with10 runtime and10 logs requests; Start-to-DOM1958ms, command-to-log1898ms. Owned cat process stopped, browser closed and Rootlet exit awaited; port no longer listening.
+      - Fake Console gate with synctest recorded two overlapping explicit Refresh queries after the1.5s timestamp gate while the first remained held. TestObserverConcurrentExplicitRefreshRemainsUsable passed without fabricating process ownership; shared-query guarantees remain Task3.
+      - Baseline measurement browser fixture was created during Task1 for reuse in Task8. No Java/Minecraft execution, user root or existing service changes.
+  - id: 2
+    title: 有界通知、log原子快照與progress producer接線
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Added Manager-owned updates notifier with random server epoch, string sequence, three fixed domains, atomic subscription/initial resync, merged pending bitsets and capacity1 wakeups. No goroutines, callbacks, replay history or network I/O; publish/take/close serialize on a single notifier mutex.
+      - Hooked log Append/Write/reset/restore, start/stop/rollback/natural exit and preparation/progress/error/history changes after Manager.mu/logBuffer.mu unlock. Identical/unknown progress updates do not notify; instance mutation gate may remain held during preparation without notifier callback or lock inversion.
+      - Added atomic retained LogSnapshot with independently copied complete lines/cursor, reset=true and hasMore=false, maximum10,000 retained lines. Snapshot does not mutate history/cursor or publish updates; HTTP snapshot mode remains Task5.
+      - Baseline TestLogBufferRestoreDoesNotReuseAnObservedCursor failed with Cursor2 Lines[] Resetfalse after tentative reset/restore. Restore now assigns a fresh monotonic cursor range; regression and transient-output/multi-batch cases pass without changing retained content or JSON shapes.
+      - Focused tests cover handshake concurrent publication, domain merging, slow consumer boundedness, concurrent take/publish/close, no-op progress, genuine owned process stdout/start/stop/natural exit, partial lines, snapshot copy/bounds/cursor continuation and concurrent append atomicity.
+      - go test ./internal/lifecycle -run 'Test(Update|Log|Preparation)' -count=1 passed. go test -race ./internal/lifecycle ./internal/integration -count=1 and go vet ./... passed after final test additions.
+      - make test passed for current foundation slice —32 frontend tests passed,16 opt-in browser cases skipped by default, check zero errors/warnings, static build and all Go suites passed. These skips are not SSE/DOM evidence; only the baseline browser measurement has actually run so far.
+      - Independent Task2 review found no material correctness defect. Added focused follow-ups for restore after transient output/multi-batch history and natural exit after draining earlier notices; full race/Go suites passed afterward.
+      - git diff --check and explicit new source/test whitespace checks passed. No frontend Svelte product edits, backend API/schema/dependency changes, commit/push/deploy or modifications to existing user services.
+  - id: 3
+    title: 共享observer、純runtime讀取與玩家有效性
+    status: completed
+    depends_on: [2]
+    evidence:
+      - Entry audit before implementation confirmed old Refresh timestamp-only gate, Runtime store/provider/Inspect work, and RCON cancellation only after mutex acquisition with extendable packet-read deadlines. Existing Task1–2 changes preserved; HEAD remains33020ce.
+      - Added constructor-idle Manager observer with explicit StartObserver/StopObserver, one executing query, independent waiter cancellation,2s owner query budget, bounded ticket-based reuse for existing waiters, merged desired-key work and2/4/8/16/30s failure backoff. Configuration wakes reset prior backoff; subscriber count does not create observation loops.
+      - Runtime() and runtime HTTP GET now read only locked cached snapshots, with cached capacity/default20 and startup/change/30s metadata inspection. Direct Refresh remains explicit compatibility entry. Start/Prepare own exactly one shared fresh preflight; freshly committed RCON failure retains normal offline Start policy, while stale/cancel is not accepted as permission to launch.
+      - New rcon.playersKnown distinguishes valid empty rosters from unknown/unparseable/failed observations. Unknown clears old players/counts; LastCheck-only updates do not publish. Frontend display changes remain Task7.
+      - Serialized external capture/registration plus monotonic private key token fences actual locked observation/metadata/command-roster commits against runtime generation, provider/revision/settings changes and ABA. Covered post-validation newer-key publication, held query through Stop/exit/restart preflight/Stop rollback, and late command rosters after Stop/restart/settings changes.
+      - RCON client uses cancellable serialization and one total deadline across gate wait/authentication/all packets. Three baseline regressions failed for blocked cancelled waiter, slow authentication cancellation and packets extending deadline; all now pass. Context callbacks finish before socket ownership transfers to another operation.
+      - Preserved authenticated socket reuse while discarding only previously issued positive old response IDs in every response phase. Late-old-fragment real socket regression passes. Follow-up invalid future/negative/wrong-type packets after a valid first fragment were reproduced as accepted, then fixed to fail closed; three new cases pass. Idle-based multipart completion remains a bounded protocol heuristic, not a guaranteed end marker.
+      - Removed per-process-exit Console.Close to prevent old cleanup closing a newer runtime's shared service. StopObserver cancels/waits for its query but never closes Console during active HTTP actions; final application connection drain/close is explicitly Task5.
+      - HTTP test proves20 repeated runtime/log GETs cause zero Query/Inspect, and one fresh observation per Prepare/Start without a handler double-preflight. No-loop direct observation, nil Console, no-subscriber periodic behavior, metadata not inspected every2s, active-query shutdown and key churn tested with gates/synctest. Fake Console28s records15 queries but only one Inspect before30s.
+      - Focused Task3 command passed across lifecycle/httpapi/provider-minecraft/integration/rcon. Final go test -race ./internal/lifecycle ./internal/httpapi ./internal/app ./internal/integration ./internal/rcon -count=1 -timeout=90s, go vet ./... and git diff --check passed.
+      - Final make test passed —32 frontend tests,16 opt-in skips by default, check zero errors/warnings, static SPA build and complete Go suites. No new browser/SSE transport evidence claimed; production app still does not start periodic observer untilTask5 wiring.
+      - Independent review identified latest-known-key commit race and shared-service exit-close hazard; addressed with token-fenced commits and Manager lifetime ownership. Follow-up confirmed those remediations and requested consistent later-packet validation; exact failing socket cases plus final race suites verify the narrow remaining fix.
+      - No frontend Svelte source, dependency/persistence format, user services, real Java/Minecraft/Windows execution, commit/push/deploy changes. Owned Go fixture processes/listeners cleaned by tests; readiness/Instance I/O logic left separate rather than relocated into Runtime().
+  - id: 4
+    title: 持久化與設定操作invalidation邊界
+    status: completed
+    depends_on: [3]
+    evidence:
+      - Entry audit found successful UpdateConfiguration/Bootstrap could omit Instance invalidation when preparation/runtime caches were already clear. Baseline TestLiveUpdatesConfigurationCommitAndRejectedWrites failed at bootstrap notification, then passed after the fix.
+      - clearPreparationHistory now always publishes Instance after commit and before snapshot/projection, adding Runtime only on semantic cache changes. Narrow exported InvalidateInstance bumps observation generation, publishes Instance and wakes the observer without inventing a Runtime change or write acknowledgment.
+      - Local failed mutation reconciliation compares actual pre-attempt/read-after State, not the stale client revision. Real-write plus simulated post-replace sync-error seam requests resync; unchanged CAS rejection does not. Unreadable authority conservatively invalidates unknown outcomes while definite rejection remains silent. No read path calls reconciliation.
+      - Export invalidates after manifest replacement and before follow-up preview; confirmation/CAS rejections stay silent, unknown overwrite errors conservatively resync. Codec-gated test verifies owned manifest bytes and notice before releasing a failed preview response.
+      - Handler-local func() dependencies connect settings, Java install, provider settings and actions. Success notifies before public projection; definite validation/conflict/capability rejections are suppressed, unknown helper outcomes invalidate conservatively. Provider contract documents invalid/conflict classifications as definitely uncommitted; original HTTP error mappings remain intact.
+      - Rootlet settings post-write projection may itself return ValidationError. Store.Update now retains only committed Document.Revision on that error; handler uses changed commit provenance to notify despite the error classification and still returns the original error with no partial success data. Deterministic private projection/store interface tests cover this without a filesystem race or production debug hook.
+      - HTTP projection gates cover bootstrap/configuration/draft writes — observe actual persisted new name and Instance notice before releasing500 response, with no duplicate handler notice. Integration tests cover ordinary saves, duplicate bootstrap/stale CAS rejection and repeated GET non-notification.
+      - Actual app composition test covers real owned provider properties/RCON settings, stale provider revision, dummy EULA file action, unsupported action, fake Java install and Rootlet managed-directory update notifications. Provider/Java uncertain failures and projection failures use explicit fixtures; no real Java install or game process is claimed.
+      - Internal setup identity/artifact/completion/reservation/rollback writes remain behind instanceMu; existing operation-exit Instance notices before gate unlock cover the observable transaction. Real owned Hook success/failure tests verify durable identity/completion and notice, and an invalid executable-format launch verifies restored authority plus final notification after definite-unexecuted rollback. No generic Service/store callback framework or per-progress Instance polling added.
+      - Focused mutation tests passed with race instrumentation. go test ./internal/app ./internal/httpapi ./internal/integration -count=1 -timeout=60s passed; full race suites for lifecycle/httpapi/app/integration/rcon/settings/serverconfig/serverstate passed, as did go vet ./... and git diff --check.
+      - Final make test passed —32 frontend tests,16 opt-in browser skips, zero check errors/warnings, static build and complete Go suites. No SSE/DOM evidence inferred from skips. No frontend Svelte, dependency, schema/persistence-format, user-root, existing-service or publication changes in Task4; no production observer startup untilTask5.
+      - Independent Task4 review accepted the implemented boundaries and tests with no material correctness defect; post-replace sync/projection uncertainty is documented as deterministic seam evidence, not a real injected filesystem sync fault.
+  - id: 5
+    title: SSE／log snapshot endpoints與application啟停
+    status: completed
+    depends_on: [4]
+    evidence:
+      - Preserved Tasks1–4 work at HEAD33020ce. Added GET /api/v1/events through pinned Huma sse.Register, distinct resync/invalidated/heartbeat Go types, opaque IDString/retry,100ms domain coalescing and15s ID-less heartbeat. Registration precedes initial resync; Last-Event-ID never authorizes replay or skips resnapshot.
+      - Added snapshot=true to existing logs GET; nonzero after with snapshot returns400. Snapshot returns at most10,000 retained complete lines plus atomic cursor/reset=true/hasMore=false; default incremental remains1,000. Three live GETs and errors have X-Rootlet-Epoch and no-cache; typed output headers/query plus SSE operation document the OpenAPI contract without changing JSON payload shapes.
+      - Pinned Huma flushes headers before subscription, does not clear per-send5s deadline or propagate Flush errors. SSE-only ResponseController writer keeps initial headers bounded, clears deadlines after every flush, surfaces flush failure to subscription and rejects transports without bounded writes before subscribing. No custom framing or Huma global timeout changes.
+      - App remains constructor-idle. Explicit StartLiveUpdates starts observer; StopLiveUpdates seals new request admission, closes subscriptions and cancels/waits observer. Close drains admitted handlers before shared Console close exactly once, can retry a timeout, and never stops the owned game process. Tracking does not wrap ResponseWriter capabilities.
+      - CLI now uses command.Context as signal parent, starts observation after successful listen, cleans bind/Start/Serve failure paths and applies a total10s cleanup budget with80percent graceful HTTP Shutdown then forced connection close and remaining action drain. Timeout errors are retained rather than reported as graceful success.
+      - Real HTTP tests pass for handshake-gap mutation, coalescing, reconnect resync/no replay, disconnect unsubscribe, notifier-close EOF, headers/OpenAPI, unknown API route and unsupported transport503. Wire parser now records ID field presence, proving heartbeat omits id entirely rather than sending an empty id reset.
+      - Separate real HTTP1 and HTTP2 streams each stayed idle5100ms beyond Huma5s write deadline, then successfully received invalidation. Socket backpressure fixture uses actual TCP small buffers and per-connection deadline clamp; real timeout removes only slow subscriber while a continuously drained healthy subscriber receives updates. Repeated race run count5 passed.
+      - App lifecycle tests cover active-handler Close timeout/retry without early Console close, sealed-admission503, actual SSE exit before HTTP Shutdown, idempotent close and preservation of an actual owned cat process until explicit test cleanup. CLI tests cover command-context shutdown with open SSE, deterministic Accept failure, bind failure before readiness and forced cancellation of an owned long-running Hook action within total budget.
+      - Independent review found no material backend implementation defect and requested stronger HTTP1 idle and heartbeat field-presence evidence; both tests were added and passed. Initial header deadline bound also has a focused assertion.
+      - Final go test ./internal/httpapi ./internal/app ./internal/cli -count=1 passed. Final race suites for lifecycle/httpapi/app/cli/integration/rcon/settings, go vet ./... and git diff --check passed. Full make test passed —32 frontend tests,16 default opt-in skips, zero check errors/warnings, static SPA build and all Go suites. Browser skips are not EventSource/DOM evidence.
+      - Rebuilt /tmp/opencode/rootlet-live-updates after current static build; no deployment or persistent user service start. All socket/process fixtures closed or explicitly stopped; no real Java/Minecraft/Windows execution, dependency change, frontend source edit, commit/push/deploy or paused mission changes. Only direct loopback HTTP1/HTTP2 tested; no claim of all proxy compatibility.
+  - id: 6
+    title: 前端transport及同步排程
+    status: completed
+    depends_on: [5]
+    evidence:
+      - Preserved Tasks1–5 uncommitted work at HEAD33020ce. Added constructor-idle layout-owned createLiveUpdates helper with no stores/log cursor/framework singleton; only supplied runtime/logs/instance readers run, each with independent pending/running/retry state. Slow Instance reads do not block runtime/logs; in-flight invalidations and failures remain pending.
+      - Added5s handshake fallback,10s HTTP fallback,45s valid-message stale watchdog, native same-object onerror reconnect and bounded1–30s explicit source recreation. Only valid resync marks live; heartbeat updates health only. Domain whitelist/bounded payload rejects malformed/proto/arbitrary-resource events and pre-handshake/contradictory epochs with bounded recovery.
+      - captureRead exposes isCurrent/metadataObserver(Response)/generation-owned AbortSignal. Every initial or later epoch discovery aborts/fences previous scopes and queues all readers; the discovering HTTP body is also retried, preventing delayed initial sibling responses from reversing epoch. HTTP-learned epochs retire uncertain old streams; old listener tokens cannot mutate replacement state.
+      - Hidden/disposed views stop source and automatic timers, cancel old generation GETs and suppress late errors/status/store callbacks. New manual read scopes created while hidden remain usable for confirmed-write refreshes. Same-epoch native reconnect preserves valid read scopes/cursor ownership.
+      - Fixed timer slots use tokens so already-queued cleared tasks cannot clear replacement retry/fallback/reconnect ownership; stale timer additionally checks source identity. Deterministic tests fire retired retry/fallback/stale callbacks after replacement work has been installed.
+      - APIRequest adds optional fourth options for request-local metadata observer and read signal, before HTTP error/body handling. Rejection or observer error cancels unused body. Typed ObsoleteReadError/predicate distinguishes discarded reads; successful live responses require valid epoch, while headerless failures retain original detail/status. Existing three-argument calls and all mutation wrappers keep original behavior with no transport signal/retry.
+      - API module now exposes events URL and explicit getServerLogSnapshot(snapshot=true), and only live GET wrappers accept metadata/signal options. Explicit manifest inspection normalization remains unchanged; no rootlet/layout singleton or Svelte module added.
+      - Added21 pure transport and8 API tests, all29 focused cases passed. API tests transpile authored TS in memory with existing compiler and verified alias URL rewrite, so plain node --test does not rely on Node22 native TS stripping or new dependencies. Fake clock/EventSource and real Response/body seams test epoch races, body cancellation, retry, hidden/dispose and unchanged writes.
+      - Independent review found an initial-epoch sibling race and queued-timer ownership gap; both corrected, with successful invalid-header responses now ordinary backoff failures rather than applied snapshots. Follow-up review accepted Task6 and recorded the Task7 consumer obligations explicitly.
+      - Final make test passed —61 frontend tests passed,16 opt-in browser cases skipped, check zero errors/warnings, static SPA build and all Go suites. go vet ./... and git diff --check passed. No new native EventSource/DOM evidence claimed; the helper is not yet connected to layout and normal UI still polls.
+      - No Svelte component/product layout, dependency, backend source/API/persistence policy, user service or publication changes in Task6. Scope integration and original editor/browser regressions remain Tasks7–8; no auto commit/push/deploy or paused mission change.
+  - id: 7
+    title: layout整合、generation與roster狀態
+    status: completed
+    depends_on: [6]
+    evidence:
+      - Read Svelte skills and MCP lifecycle/state/derived/stores/context/document/window/navigation documentation. Layout now owns one helper, scope-aware rejecting domain readers, decode/application generation checks and visible30s Instance checks; removed normal2s runtime/log timer. First-load state no longer remounts dirty forms during ordinary refresh.
+      - Independent domain coalescers preserve in-flight and completion-window queued work even after failures. Per-domain errors are cleared only by that domain success; unrelated successful reads cannot erase action errors. Manual refresh remains available, and hidden/disposed reads cannot apply obsolete data.
+      - Logs use initial/new-epoch retained snapshots, otherwise one incremental batch then snapshot on reset/hasMore. Snapshot and cursor apply together; failed same-epoch snapshots preserve old display/cursor and retry snapshots. Epoch changes clear old history without confirming writes or rekeying dirty editors. Unknown roster and known-empty DOM plus compact transport status are distinct.
+      - Review found successful old-process write acknowledgments could bypass live-read fences. API writes now retain response-only writeSourceEpoch, without adopting live epoch, cancellation or retry; server adds epoch to API responses and documents configuration/bootstrap success headers. Ordinary editor requires matching pre/response/current epoch before publishing or advancing its baseline, then checks canonical refresh authority.
+      - Onboarding recovery reads configuration/readiness through scoped metadata and post-decode checks. Successful acknowledgments cannot replace an already observed newer revision. Exact initialized confirmations can be quarantined to uncertain for authority revalidation, never resubmitted automatically; known conflict returns to editable preserved draft and explicit reload, while uncertain reads remain frozen. Existing general initialized freeze remains intact.
+      - Unit regression verifies exact-confirmation quarantine and no duplicate write; API regression verifies write provenance without live-epoch adoption. Latest make test passed63 frontend tests with22 opt-in browser skips, zero check errors/warnings, static SPA build and all Go suites; go vet ./... passed. All three changed Svelte files report no autofixer issues/suggestions.
+      - Real latest-binary wizard R1/R2 browser case passed — hold successful R1 draft PUT acknowledgment, persist/observe R2 through SSE, release R1, retain attempted input and R2 title with exactly one PUT, then explicit Reload saved Instance applies R2. Dialog scroll before semantic pointer click handles sticky-header geometry, not a forced DOM click or weakened assertion.
+      - Earlier actual browser regressions passed11 editor plus2 import plus2 onboarding cases, and six live cases covering cost/logs/restart/fallback/errors/old-write/visibility. Final all22 latest-binary rerun remains Task8; skips are not DOM evidence. Legacy fixtures preserve real response headers and use explicit gates rather than assuming exact GET counts under SSE.
+      - Independent Task7 review accepted after corrections to write provenance, queued failure reruns, domain error ownership and wizard confirmation recovery; final real-browser conflict/reload evidence closes its remaining condition. No dependency/persistence-format/default-argv/identity/process-ownership changes or publication actions.
+  - id: 8
+    title: 跨stack回歸、成本與生命週期證據
+    status: completed
+    depends_on: [7]
+    evidence:
+      - Final make test passed with63 frontend tests and22 explicitly skipped opt-in browser cases, zero svelte-check errors/warnings, successful static SPA build and all Go suites. go vet ./... passed. Three changed Svelte components have clean MCP autofixer results; generated imports/build output were not authored or committed.
+      - Rebuilt /tmp/opencode/rootlet-live-updates after the current SPA build and ran all22 actual browser cases —7 live-update acceptance,11 Instance editor,2 import and2 onboarding, all passed with zero skips. The live suite passed a second full run after adding dirty Settings/resync assertions; production source was unchanged between those runs. Opt-in default skips are not counted as browser passes.
+      - Two final visible idle measurements recorded20,018ms and20,028ms with zero runtime/log GETs after handshake, versus baseline20,006ms with10 runtime plus10 log GETs. Start-to-DOM measured113ms and119ms; command-to-log112ms and113ms, versus baseline1958ms and1898ms. Both final local-fixture observations met the1s target; these are two measurements, not a production latency distribution. Visible30s Instance checks remain intentional.
+      - Actual owned shell stdout burst exceeded11,000 lines. Browser used one incremental read then retained snapshot; injected first-snapshot503 preserved old display, retried snapshot without requiring another event, replaced history with10,000 retained lines and resumed incremental updates. Go atomic/bounds/restore/cursor tests and transport pending-work tests cover the concurrent history/read seams separately.
+      - Two actual native EventSource clients survived same-port binary restart. One deliberately learned new epoch first through HTTP-only fallback, the other through native reconnect on the same EventSource object; old/new numeric log cursors both6. Both showed new history without old-process lines; held old runtime response was rejected, and fallback recovered to one live source. Go real HTTP1/HTTP2, handshake-gap mutation, heartbeat field absence, TCP slow-subscriber isolation and application/CLI shutdown tests remain the wire/lifecycle evidence.
+      - Explicit visibility-event fixture closed the native source, observed11s hidden with zero automatic GETs, then reconnected/resynced. This does not claim OS/window-manager delivery testing. Roster DOM distinguishes unknown from valid-empty using an explicit runtime-response fixture; actual provider parsing and shared observation behavior are covered by Go tests, not a real Minecraft session.
+      - Queued manual refresh after a failed in-flight read reran successfully, and unrelated read successes preserved domain/action errors. A dirty Settings directory survived external Instance revision notification and reconnect/resync, made zero settings PUTs, and retained its rejected-navigation discard guard. Dirty ordinary editor survived a delayed successful old-process write across restart; wizard survived same-process newer-revision ACK race and could explicitly reload canonical authority. Legacy15 browser assertions retained raw arguments, identity rules, import non-adoption, dirty ownership, readiness-failure saves and normal close behavior.
+      - Added synctest TestObserverAdditionalSubscribersDoNotMultiplyQueries — adding the second subscriber still caused only one new provider query over the next2s. Existing zero-subscriber/zero-I/O GET, fixed roster/no-notice, single-flight, key-churn and metadata interval tests passed; browser count is not used as indirect RCON query evidence.
+      - Final race command passed lifecycle/httpapi/app/cli/integration/rcon/settings/serverconfig/serverstate with count1 and90s package timeout. Follow-up focused race tests passed after extending OpenAPI assertions to configuration GET plus configuration/draft PUT and bootstrap POST epoch provenance; final make test/vet also passed after that test-only addition.
+      - Independent reviews across notifier, observer, mutation boundaries, SSE/shutdown and frontend integration are closed with no remaining blocking correctness finding. Review findings were reproduced or given narrow regression cases and fixed before final acceptance; reviews are supporting evidence, not substitutes for actual tests.
+      - Owned browser runners confirmed offline/no PID before ending Rootlet, closed their browser sessions and awaited SIGINT exits. Final agent-browser session list contains only pre-existing rootlet-task12/rootlet-task7a-catalog, deliberately untouched; process audit found no live-updates/baseline test binary, and final measurement ports34229/37713 have no listener. Temporary roots/binary remain under /tmp/opencode as isolated test artifacts, not services or deployment.
+      - git diff --check and explicit whitespace checks for every untracked artifact/source/test passed. HEAD remains33020ce28307e7995d50096a0bcfe346698f1cd2; no go.mod/go.sum/package manifests/lockfile/embed source or paused mission change. No commit/push/deploy, existing-service cleanup, new dependency, persistence-format change, Java installation, real Minecraft/Windows execution or proxy compatibility claim.

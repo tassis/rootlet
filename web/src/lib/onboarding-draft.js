@@ -266,6 +266,18 @@ export function createDraftSession(initial, publish) {
     },
     /** @param {() => Promise<Confirmation | null>} readAuthority */
     checkAuthority(readAuthority) { return confirm(readAuthority); },
+    /** A later observed authority can invalidate publication of this exact
+     * completed write, not the fact that it happened. Return to the existing
+     * uncertain/read-authority path; never silently unlock resubmission.
+     * @param {Confirmation} confirmation
+     */
+    invalidateConfirmation(confirmation) {
+      if (state.status !== 'initialized' || state.confirmation !== confirmation) return false;
+      invalidateReads();
+      state = { ...state, generation: state.generation + 1, status: 'uncertain', confirmation: undefined, descriptionCurrent: false, pending: {}, checkingAuthority: false, error: 'Saved authority changed before confirmation. Check instance state before continuing.' };
+      emit();
+      return true;
+    },
     dispose() { invalidateReads(); }
   };
 }

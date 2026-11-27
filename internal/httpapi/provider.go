@@ -58,10 +58,13 @@ type providerActionInput struct {
 }
 type providerActionOutput struct{ Body provider.ActionResult }
 
-type providerHandler struct{ providers ProviderDependencies }
+type providerHandler struct {
+	providers ProviderDependencies
+	changed   func()
+}
 
-func registerProviderActions(api huma.API, dependencies ProviderDependencies) {
-	h := &providerHandler{providers: dependencies}
+func registerProviderActions(api huma.API, dependencies ProviderDependencies, changed func()) {
+	h := &providerHandler{providers: dependencies, changed: changed}
 	huma.Post(api, "/api/v1/instance/actions", h.invokeAction)
 }
 
@@ -74,8 +77,10 @@ func (h *providerHandler) invokeAction(ctx context.Context, input *providerActio
 		return nil, huma.Error409Conflict("The current provider has no action capability.")
 	}
 	result, err := services.Actions.Invoke(ctx, input.Body.Action, input.Body.Params)
+	err = classifyProviderError(services, err)
+	notifyInstanceMutation(h.changed, err)
 	if err != nil {
-		return nil, problemAPIError(classifyProviderError(services, err), "The provider action could not be completed.")
+		return nil, problemAPIError(err, "The provider action could not be completed.")
 	}
 	result.Message = sanitizedPublicText(result.Message)
 	return &providerActionOutput{Body: result}, nil

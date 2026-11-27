@@ -11,11 +11,22 @@ import (
 	"github.com/tassis/rootlet/internal/store/serverstate"
 )
 
-type runtimeOutput struct{ Body lifecycle.RuntimeSnapshot }
-type logsInput struct {
-	After uint64 `query:"after"`
+type runtimeOutput struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Opaque identity of the Manager producing this snapshot."`
+	Body        lifecycle.RuntimeSnapshot
 }
-type logsOutput struct{ Body lifecycle.LogBatch }
+type preparationOutput struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Opaque identity of the Manager producing this preparation snapshot."`
+	Body        lifecycle.PreparationSnapshot
+}
+type logsInput struct {
+	After    uint64 `query:"after"`
+	Snapshot bool   `query:"snapshot" doc:"Read the complete retained history and its atomic cursor instead of a single incremental batch."`
+}
+type logsOutput struct {
+	ServerEpoch string `header:"X-Rootlet-Epoch" doc:"Opaque identity of the Manager producing this snapshot."`
+	Body        lifecycle.LogBatch
+}
 type actionOutput struct {
 	Body struct {
 		Message string `json:"message"`
@@ -30,6 +41,7 @@ type commandInput struct {
 func registerLifecycleRoutes(api huma.API, manager *lifecycle.Manager) {
 	h := &lifecycleHandler{manager: manager}
 	huma.Get(api, "/api/v1/instance/runtime", h.runtime)
+	huma.Get(api, "/api/v1/instance/preparation", h.preparation)
 	huma.Get(api, "/api/v1/instance/logs", h.logs)
 	huma.Post(api, "/api/v1/instance/start", h.start)
 	huma.Post(api, "/api/v1/instance/prepare", h.prepare)
@@ -40,16 +52,24 @@ func registerLifecycleRoutes(api huma.API, manager *lifecycle.Manager) {
 type lifecycleHandler struct{ manager *lifecycle.Manager }
 
 func (h *lifecycleHandler) runtime(ctx context.Context, input *struct{}) (*runtimeOutput, error) {
-	h.manager.Refresh(ctx)
-	return &runtimeOutput{Body: h.manager.Runtime()}, nil
+	return &runtimeOutput{ServerEpoch: h.manager.ServerEpoch(), Body: h.manager.Runtime()}, nil
+}
+
+func (h *lifecycleHandler) preparation(ctx context.Context, input *struct{}) (*preparationOutput, error) {
+	return &preparationOutput{ServerEpoch: h.manager.ServerEpoch(), Body: h.manager.Preparation()}, nil
 }
 
 func (h *lifecycleHandler) logs(ctx context.Context, input *logsInput) (*logsOutput, error) {
-	return &logsOutput{Body: h.manager.Logs(input.After)}, nil
+	if input.Snapshot {
+		if input.After != 0 {
+			return nil, huma.Error400BadRequest("snapshot cannot be combined with a nonzero after cursor")
+		}
+		return &logsOutput{ServerEpoch: h.manager.ServerEpoch(), Body: h.manager.LogSnapshot()}, nil
+	}
+	return &logsOutput{ServerEpoch: h.manager.ServerEpoch(), Body: h.manager.Logs(input.After)}, nil
 }
 
 func (h *lifecycleHandler) start(ctx context.Context, input *struct{}) (*actionOutput, error) {
-	h.manager.Refresh(ctx)
 	if err := h.manager.StartContext(ctx); err != nil {
 		return nil, startAPIError(err, h.manager.Instance().Deployment.PreparationError)
 	}
@@ -57,7 +77,6 @@ func (h *lifecycleHandler) start(ctx context.Context, input *struct{}) (*actionO
 }
 
 func (h *lifecycleHandler) prepare(ctx context.Context, input *struct{}) (*actionOutput, error) {
-	h.manager.Refresh(ctx)
 	if err := h.manager.PrepareContext(ctx); err != nil {
 		return nil, prepareAPIError(err, h.manager.Instance().Deployment.PreparationError)
 	}

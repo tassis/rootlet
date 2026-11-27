@@ -4,13 +4,16 @@ import type {
   InstanceDefinition,
   InstanceLocalState,
   LogBatch,
+  PreparationProgress,
   ReadinessCheck,
   Runtime
 } from '#lib/rootlet.ts';
 import { apiRequest } from '#lib/api/client.ts';
+import type { APIRequestOptions } from '#lib/api/client.ts';
 import type { OnboardingDescription, OnboardingDraft, ProviderDescriptor } from '#lib/onboarding.ts';
 
 export interface InstanceConfigurationDocument {
+  writeSourceEpoch?: string | null;
   identityLocked: boolean;
   state: 'absent' | 'valid' | 'error';
   exists: boolean;
@@ -113,17 +116,22 @@ const routes = {
   providers: '/api/v1/providers',
   describe: '/api/v1/onboarding/describe',
   runtime: '/api/v1/instance/runtime',
+  preparation: '/api/v1/instance/preparation',
+  events: '/api/v1/events',
   prepare: '/api/v1/instance/prepare',
   logs: (after: number) => `/api/v1/instance/logs?${new URLSearchParams({ after: String(after) })}`,
+  logsSnapshot: '/api/v1/instance/logs?snapshot=true',
   action: (action: 'start' | 'stop') => `/api/v1/instance/${action}`,
   command: '/api/v1/instance/command',
   serverSettings: '/api/v1/instance/provider',
   providerActions: '/api/v1/instance/actions'
 };
 
-export function getInstance(inspectManifest = false) {
+export const liveEventsURL = routes.events;
+
+export function getInstance(inspectManifest = false, options?: APIRequestOptions) {
   const target = inspectManifest ? `${routes.instance}?${new URLSearchParams({ inspectManifest: 'true' })}` : routes.instance;
-  return apiRequest<APIInstance>(target, undefined, 'Instance request failed').then((instance): Instance => ({
+  return apiRequest<APIInstance>(target, undefined, 'Instance request failed', options).then((instance): Instance => ({
     ...instance,
     readiness: instance.readiness.map((check): ReadinessCheck => ({
       ...check,
@@ -132,16 +140,18 @@ export function getInstance(inspectManifest = false) {
   }));
 }
 
-export function getInstanceConfiguration() {
-  return apiRequest<InstanceConfigurationDocument>(routes.instanceConfiguration, undefined, 'Unable to load instance configuration');
+export function getInstanceConfiguration(options?: APIRequestOptions) {
+  return apiRequest<InstanceConfigurationDocument>(routes.instanceConfiguration, undefined, 'Unable to load instance configuration', options);
 }
 
 export function saveInstanceConfiguration(update: InstanceConfigurationUpdate) {
+  let writeSourceEpoch: string | null = null;
   return apiRequest<InstanceConfigurationDocument>(routes.instanceConfiguration, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(update)
-  }, 'Unable to save instance configuration');
+  }, 'Unable to save instance configuration', { metadataObserver: response => { writeSourceEpoch = response.headers.get('X-Rootlet-Epoch'); } })
+    .then(saved => ({ ...saved, writeSourceEpoch }));
 }
 
 export type InstanceImportRequest = { source: 'root' } | { source: 'upload'; content: string };
@@ -159,23 +169,28 @@ export function previewInstanceImport(request: InstanceImportRequest) {
 }
 
 export interface BootstrapConfirmation {
+  writeSourceEpoch?: string | null;
   configuration: InstanceConfigurationDocument;
   // Recovery can confirm authority even when readiness cannot yet be refreshed.
   readiness: ReadinessCheck[] | null;
 }
 
 export function bootstrapInstance(request: InstanceBootstrapRequest) {
+  let writeSourceEpoch: string | null = null;
   return apiRequest<BootstrapConfirmation>(routes.instanceBootstrap, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request)
-  }, 'Unable to initialize the instance');
+  }, 'Unable to initialize the instance', { metadataObserver: response => { writeSourceEpoch = response.headers.get('X-Rootlet-Epoch'); } })
+    .then(saved => ({ ...saved, writeSourceEpoch }));
 }
 
 export function saveInstanceDraft(revision: string, draft: OnboardingDraft) {
+  let writeSourceEpoch: string | null = null;
   return apiRequest<BootstrapConfirmation>('/api/v1/instance/draft', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision, draft })
-  }, 'Unable to save the unused Instance configuration');
+  }, 'Unable to save the unused Instance configuration', { metadataObserver: response => { writeSourceEpoch = response.headers.get('X-Rootlet-Epoch'); } })
+    .then(saved => ({ ...saved, writeSourceEpoch }));
 }
 
 export function getInstanceExport() {
@@ -241,12 +256,20 @@ export function describeOnboarding(draft: OnboardingDraft, declaration = false) 
   }, 'Unable to validate onboarding parameters');
 }
 
-export function getRuntime() {
-  return apiRequest<Runtime>(routes.runtime, undefined, 'Runtime request failed');
+export function getRuntime(options?: APIRequestOptions) {
+  return apiRequest<Runtime>(routes.runtime, undefined, 'Runtime request failed', options);
 }
 
-export function getServerLogs(after: number) {
-  return apiRequest<LogBatch>(routes.logs(after), undefined, 'Log request failed');
+export function getPreparation(options?: APIRequestOptions) {
+  return apiRequest<{ preparation: PreparationProgress | null }>(routes.preparation, undefined, 'Preparation progress request failed', options);
+}
+
+export function getServerLogs(after: number, options?: APIRequestOptions) {
+  return apiRequest<LogBatch>(routes.logs(after), undefined, 'Log request failed', options);
+}
+
+export function getServerLogSnapshot(options?: APIRequestOptions) {
+  return apiRequest<LogBatch>(routes.logsSnapshot, undefined, 'Log snapshot request failed', options);
 }
 
 export function runServerAction(action: 'start' | 'stop') {
