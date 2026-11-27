@@ -35,7 +35,7 @@ func composeProviders(root string, configuration *serverconfig.Service, codecs s
 		_, ok := server.GenericCodecs(kind)
 		return provider.Services{}, ok
 	}
-	wizard := game.NewWizard(gameProvider)
+	wizard := game.NewWizard()
 	wizards := func(kind string) (provider.Wizard, bool) {
 		if kind == game.DriverID {
 			return wizard, true

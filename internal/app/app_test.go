@@ -659,8 +659,8 @@ func TestOnboardingDescriptionUsesProviderCatalogWithoutInitializing(t *testing.
 		t.Fatal(err)
 	}
 	manager.Game.SetManagedAcquirer(&managedprovider.Acquirer{HTTP: managedprovider.NewHTTP(appRoundTripFunc(func(request *http.Request) (*http.Response, error) {
-		body := `{"latest":{"release":"1.21.4"},"versions":[{"id":"1.21.4","type":"release"},{"id":"25w01a","type":"snapshot"}]}`
-		return appResponse(http.StatusOK, "application/json", body), nil
+		t.Fatalf("embedded catalog unexpectedly requested %s", request.URL)
+		return nil, errors.New("unexpected catalog request")
 	}))})
 	handler, err := New(manager, "test")
 	if err != nil {
@@ -676,7 +676,7 @@ func TestOnboardingDescriptionUsesProviderCatalogWithoutInitializing(t *testing.
 		return appResponse(http.StatusBadGateway, "text/plain", "secret upstream body"), nil
 	}))})
 	response = performJSONRequest(t, handler, http.MethodPost, "/api/v1/onboarding/describe", draft)
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unavailable"`) || strings.Contains(response.Body.String(), "secret") {
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"stale"`) || !strings.Contains(response.Body.String(), `"value":"1.21.4"`) || strings.Contains(response.Body.String(), "secret") {
 		t.Fatalf("catalog failure = %d/%s", response.Code, response.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(root, ".rootlet")); !errors.Is(err, os.ErrNotExist) {

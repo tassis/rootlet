@@ -230,8 +230,8 @@ func TestImportedManagedDraftDoesNotRequireLiveCatalogOrReplaceEmptyValues(t *te
 		t.Fatal(err)
 	}
 	ordinary := performJSONRequest(t, handler, http.MethodPost, "/api/v1/onboarding/describe", draft)
-	if ordinary.Code != http.StatusOK || !strings.Contains(ordinary.Body.String(), `"canSubmit":false`) {
-		t.Fatal("normal creation must keep its catalog requirement")
+	if ordinary.Code != http.StatusOK || !strings.Contains(ordinary.Body.String(), `"canSubmit":true`) || catalogCalls != 0 {
+		t.Fatal("normal creation must use the embedded catalog without network")
 	}
 	beforeReview := catalogCalls
 	review := performJSONRequest(t, handler, http.MethodPost, "/api/v1/onboarding/describe?declaration=true", draft)

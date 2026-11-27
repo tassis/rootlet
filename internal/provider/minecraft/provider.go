@@ -1,7 +1,6 @@
 package minecraft
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -18,18 +17,15 @@ import (
 )
 
 const DriverID = "minecraft-java"
-const versionCatalogTTL = 15 * time.Minute
 
 var ErrEULANotAccepted = errors.New("Minecraft EULA is not accepted")
 
 type Provider struct {
-	root             string
-	settingsMu       sync.Mutex
-	mu               sync.Mutex
-	acquirer         *managed.Acquirer
-	versionCatalog   VersionCatalog
-	versionCatalogAt time.Time
-	client           *rcon.Client
+	root       string
+	settingsMu sync.Mutex
+	mu         sync.Mutex
+	acquirer   *managed.Acquirer
+	client     *rcon.Client
 }
 
 func New(root string, acquirer *managed.Acquirer) *Provider {
@@ -43,35 +39,6 @@ func (p *Provider) SetManagedAcquirer(acquirer *managed.Acquirer) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.acquirer = acquirer
-	p.versionCatalog = VersionCatalog{}
-	p.versionCatalogAt = time.Time{}
-}
-
-func (p *Provider) MinecraftVersions(ctx context.Context) (VersionCatalog, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	copyCatalog := func(value VersionCatalog) VersionCatalog {
-		value.Versions = append([]string{}, value.Versions...)
-		return value
-	}
-	if p.versionCatalog.LatestRelease != "" && time.Since(p.versionCatalogAt) < versionCatalogTTL {
-		return copyCatalog(p.versionCatalog), nil
-	}
-	if p.acquirer == nil || p.acquirer.HTTP == nil {
-		return VersionCatalog{}, errors.New("managed provider HTTP transport is not configured")
-	}
-	catalog, err := (managed.Mojang{HTTP: p.acquirer.HTTP}).ReleaseCatalog(ctx)
-	if err != nil {
-		if p.versionCatalog.LatestRelease != "" {
-			stale := copyCatalog(p.versionCatalog)
-			stale.Stale = true
-			return stale, nil
-		}
-		return VersionCatalog{}, err
-	}
-	p.versionCatalog = VersionCatalog{LatestRelease: catalog.LatestRelease, Versions: append([]string{}, catalog.Versions...)}
-	p.versionCatalogAt = time.Now()
-	return copyCatalog(p.versionCatalog), nil
 }
 
 func (p *Provider) CheckStart() error {

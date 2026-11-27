@@ -248,6 +248,9 @@ func forgeMinecraftSupportsArgfiles(version string) bool {
 	return len(parts[1]) > 2 || (len(parts[1]) == 2 && parts[1] >= "17")
 }
 
+// SupportsForgeGame reports the existing managed adapter's game-version scope.
+func SupportsForgeGame(version string) bool { return forgeMinecraftSupportsArgfiles(version) }
+
 func validNumericMinecraftVersion(version string) bool {
 	parts := strings.Split(version, ".")
 	if len(parts) < 2 || len(parts) > 3 || parts[0] != "1" || !validProviderVersion(version) {

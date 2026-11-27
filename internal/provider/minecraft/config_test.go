@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/tassis/rootlet/internal/provider"
 	"github.com/tassis/rootlet/internal/server"
@@ -13,6 +14,27 @@ import (
 
 func codecDefinition() server.ProviderDefinition {
 	return server.ProviderDefinition{DefinitionEnvelope: server.DefinitionEnvelope{Kind: DriverID, Setup: server.Setup{Mode: server.SetupManaged, Managed: &server.ManagedSetup{}}, Process: server.Process{Family: server.FamilyJava, Java: &server.JavaProcess{JVMArgs: []string{}, Args: []string{"nogui"}}}}, Config: jsonValue(Config{Version: "1.21.1", Platform: "vanilla"})}
+}
+
+func TestWizardCatalogSelection(t *testing.T) {
+	seed, err := catalogs.ReadFile("catalog-default.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := fstest.MapFS{"catalog-default.json": &fstest.MapFile{Data: seed}}
+	if w := wizardFromCatalogs(files); w.catalog == nil || w.revision != newWizard(seed).revision {
+		t.Fatal("clean checkout must use the embedded default")
+	}
+	files["catalog-data.json"] = &fstest.MapFile{Data: []byte(`{"schema":1}`)}
+	if w := wizardFromCatalogs(files); w.catalog != nil {
+		t.Fatal("invalid generated catalog must not silently fall back")
+	}
+	if data, err := catalogs.ReadFile("catalog-data.json"); err == nil {
+		files["catalog-data.json"] = &fstest.MapFile{Data: data}
+		if w := wizardFromCatalogs(files); w.catalog == nil || w.revision != newWizard(data).revision {
+			t.Fatal("generated catalog must take precedence")
+		}
+	}
 }
 
 func codecSnapshot(t *testing.T, definition server.ProviderDefinition, declared ...string) server.DefinitionSnapshot {
@@ -113,28 +135,16 @@ func TestCodecLocalAuthorityCannotUnlockOrUndoCompletion(t *testing.T) {
 	}
 }
 
-type wizardCatalog struct {
-	calls int
-	err   error
-	stale bool
-}
-
-func (c *wizardCatalog) MinecraftVersions(context.Context) (VersionCatalog, error) {
-	c.calls++
-	return VersionCatalog{LatestRelease: "1.21.1", Versions: []string{"1.21.1"}, Stale: c.stale}, c.err
-}
-
 func TestWizardCollectsParametersWithoutStepStateOrSideEffects(t *testing.T) {
-	catalog := &wizardCatalog{}
-	wizard := NewWizard(catalog)
+	wizard := NewWizard()
 	result, err := wizard.Describe(context.Background(), provider.OnboardingDraft{Kind: DriverID})
-	if err != nil || result.CanSubmit || catalog.calls != 0 {
-		t.Fatalf("partial describe = %#v, %v; calls=%d", result, err, catalog.calls)
+	if err != nil || result.CanSubmit || result.Catalog != nil {
+		t.Fatalf("partial describe = %#v, %v", result, err)
 	}
 	definition := codecDefinition()
 	draft := provider.OnboardingDraft{Kind: DriverID, Setup: &definition.Setup, Process: &definition.Process, Config: definition.Config}
 	result, err = wizard.Describe(context.Background(), draft)
-	if err != nil || !result.CanSubmit || result.Catalog.State != provider.CatalogFresh {
+	if err != nil || !result.CanSubmit || result.Catalog.State != provider.CatalogStale {
 		t.Fatalf("complete describe = %#v, %v", result, err)
 	}
 	draft.StopDeclared = true
@@ -143,12 +153,7 @@ func TestWizardCollectsParametersWithoutStepStateOrSideEffects(t *testing.T) {
 		t.Fatalf("explicit invalid stop was submittable: %#v, %v", invalid, err)
 	}
 	draft.StopDeclared = false
-	catalog.stale = true
-	result, err = wizard.Describe(context.Background(), draft)
-	if err != nil || !result.CanSubmit || result.Catalog.State != provider.CatalogStale {
-		t.Fatalf("stale describe = %#v, %v", result, err)
-	}
-	catalog.err = errors.New("private upstream failure")
+	wizard = newWizard([]byte("private invalid catalog"))
 	result, err = wizard.Describe(context.Background(), draft)
 	if err != nil || result.CanSubmit || result.Catalog.State != provider.CatalogUnavailable || strings.Contains(result.Catalog.Message, "private") {
 		t.Fatalf("unavailable describe = %#v, %v", result, err)
@@ -167,12 +172,11 @@ func TestMinecraftExternalDeploymentKeepsGameWithoutRequiringDirectJava(t *testi
 			definition := codecDefinition()
 			definition.Setup = server.Setup{Mode: server.SetupExternal, External: &server.ExternalSetup{}}
 			definition.Process, definition.Config = process, jsonValue(Config{Platform: "vanilla"})
-			catalog := &wizardCatalog{}
-			wizard := NewWizard(catalog)
+			wizard := newWizard(nil)
 			draft := provider.OnboardingDraft{Kind: DriverID, Setup: &definition.Setup, Process: &definition.Process, Config: definition.Config, StopDeclared: true}
 			result, err := wizard.Describe(context.Background(), draft)
-			if err != nil || !result.CanSubmit || catalog.calls != 0 {
-				t.Fatalf("external describe = %#v/%v, catalog=%d", result, err, catalog.calls)
+			if err != nil || !result.CanSubmit || result.Catalog != nil {
+				t.Fatalf("external describe = %#v/%v", result, err)
 			}
 			if name != "jar" {
 				for _, group := range result.Groups {
@@ -198,8 +202,7 @@ func TestMinecraftExternalDeploymentKeepsGameWithoutRequiringDirectJava(t *testi
 }
 
 func TestManagedSuggestionsUseAvailableCatalogWithoutChangingDraft(t *testing.T) {
-	catalog := &wizardCatalog{}
-	wizard := NewWizard(catalog)
+	wizard := NewWizard()
 	definition := codecDefinition()
 	definition.Config = jsonValue(Config{})
 	draft := provider.OnboardingDraft{Kind: DriverID, Setup: &definition.Setup, Process: &definition.Process, Config: definition.Config}
@@ -214,8 +217,8 @@ func TestManagedSuggestionsUseAvailableCatalogWithoutChangingDraft(t *testing.T)
 	}
 	before := string(jsonValue(draft))
 	initial, err := wizard.Describe(context.Background(), draft)
-	if err != nil || catalog.calls != 0 {
-		t.Fatalf("initial recommendations queried catalog prematurely: %v/%d", err, catalog.calls)
+	if err != nil || initial.Catalog != nil {
+		t.Fatalf("initial recommendations used catalog prematurely: %v", err)
 	}
 	values := fields(initial)
 	for key, want := range map[string]string{"name": "Minecraft Server", "config.platform": "vanilla", "runtimeId": "auto", "process.java.initialHeap": "1G", "process.java.maximumHeap": "4G"} {
@@ -235,10 +238,10 @@ func TestManagedSuggestionsUseAvailableCatalogWithoutChangingDraft(t *testing.T)
 		t.Fatal(err)
 	}
 	version := fields(result)["config.version"]
-	if string(version.SuggestedValue) != `"1.21.1"` || len(version.Options) == 0 || string(version.Options[0].Value) != string(version.SuggestedValue) {
+	if len(version.Options) == 0 || string(version.SuggestedValue) != string(jsonValue(wizard.catalog.LatestRelease)) {
 		t.Fatalf("version recommendation not from available options: %#v", version)
 	}
-	catalog.err = errors.New("upstream unavailable")
+	wizard = newWizard(nil)
 	unavailable, err := wizard.Describe(context.Background(), draft)
 	if err != nil || len(fields(unavailable)["config.version"].SuggestedValue) != 0 {
 		t.Fatal("unavailable catalog invented a version", err)

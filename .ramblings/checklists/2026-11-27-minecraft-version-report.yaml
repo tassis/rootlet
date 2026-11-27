@@ -1,0 +1,65 @@
+version: 1
+plan: .ramblings/plans/2026-11-27-minecraft-version-report.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 四項任務完成；依使用者要求整理 commit，生成 JSON 已改為 Git ignore，保留小型預設快照及 CD 入口。
+blockers: []
+decisions:
+  baseline_commit: 61d22a2d9a353dec58e0cfd6ea755e0d5cb95ee7
+  authorization: explicit_user_start
+  command: go run ./cmd/version-report
+  output: single_validated_formatted_json_catalog
+  injection: generate_once_in_release_workspace_then_go_embed
+  default_versions: all_official_minecraft_releases_with_loader_mapping_within_adapter_scope
+  explicit_versions: repeatable_minecraft_flag
+  loader_selection: exact_versions_with_latest_stable_recommendation_and_separate_previews
+  support_policy: automatic_catalog_candidates_within_known_adapter_rules_unmapped_report_only
+  runtime_catalog: embedded_snapshot_primary_for_version_selection
+  local_build: generated_snapshot_if_present_else_checked_in_default_no_implicit_network_refresh
+  release_build: mandatory_complete_validated_snapshot_shared_across_targets
+  release_entrypoint: make release-catalog
+  cd_scope: reusable_generation_and_build_entrypoint_no_unapproved_publication_workflow
+  publication: explicit_user_requested_commit_only_no_push_deploy
+  generated_catalog: ignored_catalog_data_json_with_tracked_catalog_default_json
+planning_evidence:
+  - Existing Mojang.ReleaseCatalog uses the official manifest and declared latest release. Wizard combines this with embedded catalog-data.json; Fabric and NeoForge have maintained loader lists for1.21.1,1.20.2,1.20.1. Forge has manual entry.
+  - Existing managed HTTP transport provides bounded JSON/XML/text metadata requests, HTTPS allowlist, redirects and timeouts. NeoForge and Forge adapter coordinate rules are tied to existing numeric Minecraft naming; report needs to distinguish unknown future naming from no published release.
+  - HEAD and clean worktree inspected; no upstream live version query, implementation or product test performed in planning.
+  - User revised direction to external build-time injection for CD. Existing go:embed catalog-data.json is the chosen injection point; no CD workflow currently exists in HEAD. User subsequently requested only one output format; formatted JSON serves both review and build injection, with no separate TXT output.
+tasks:
+  - id: 1
+    title: 確認官方metadata與版本對應規則
+    status: completed
+    depends_on: []
+    evidence:
+      - Official Mojang manifest returned latest release26.3 (280027 bytes application/json). Fabric game list30795 bytes and1.21.1 loader list598926 bytes application/json; per-game list includes stable and launcher minimum Java. NeoForge modern/legacy XML69762/2830 bytes; Forge XML213787 bytes, latest26.3-66.1.9 via curl. Python Forge GET returned403 on first attempt; no relaxation of transport policy. All measured metadata fits existing2MiB limit.
+      - Existing Forge and NeoForge coordinate validation only accepts 1.x naming; newer26.x mappings cannot be enabled by metadata alone. Maven numeric unsuffixed versions are release candidates, not an upstream stability guarantee. Fabric uses explicit stable and positive Java minimum; unknown mapping remains diagnostic only.
+  - id: 2
+    title: Catalog generator 與共用資料契約
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Added managed VersionReport collection/validation and cmd/version-report with JSON stdout, repeatable game filter, complete validation and atomic output. Fixed worker-count race found by race tests; final go test -race ./cmd/version-report ./internal/provider/minecraft/... -count=1 passed.
+      - Actual official query for1.21.1/1.20.1 and full generation succeeded. Full JSON225k approximately, validated via make validate-catalog; latest Minecraft26.3 and exact loader results. Fabric stable flag demotes older0.16.9 into nonrecommended list; retain exact choices across stable/nonrecommended transitions. Historical Fabric snapshot names containing spaces are excluded before path validation.
+      - Fixture tests cover numeric sorting, duplicate versions/queries, stable/nonrecommended separation, legacy NeoForge, unsupported new naming, source failures, partial/invalid mapping, cancellation, deterministic output, retained versions and atomic replacement. Review identified missing validation and release-build entrypoint; corrected preview/unmapped ordering and added explicit release-build target.
+  - id: 3
+    title: Binary catalog 注入與 Runtime 消費
+    status: completed
+    depends_on: [2]
+    evidence:
+      - Wizard now parses embedded JSON once per construction; no runtime Mojang catalog fetch/cache. Historical bundled seed remains offline-buildable; status is stale/embedded, never falsely live. Exact previous Fabric choices remain available even when upstream stable flag changes; Forge manual exact coordinate entry retained.
+      - Updated app and provider tests for offline catalog contract (no network, no installation, no authority mutation). Existing declaration validation and persistence behavior retained. Invalid/partial snapshot does not expose managed recommendations.
+      - Added make versions, release-catalog, validate-catalog and explicit sequential release-build targets. Ordinary build remains offline with respect to catalog retrieval. JSON is the only output artifact; release-build uses fixed embed path. No deployment workflow added.
+      - Actual artifact injected with Go overlay into isolated binary, without overwriting checked-in seed. TestEmbeddedReleaseCatalog passed vanilla/Fabric/NeoForge/Forge API cases and exact artifact revision SHA256, latest suggestions, exact options and retained seed versions.
+  - id: 4
+    title: 實際 release rehearsal 與回歸驗收
+    status: completed
+    depends_on: [3]
+    evidence:
+      - Actual make release-catalog CATALOG=/tmp/opencode/rootlet-release-catalog.json and make validate-catalog with that path succeeded. Generated JSON224719 bytes with SHA256 457812c449d6de4c74d7c6c3bca27019b6377f30953759bc53f97e247b6b5016; generator explicitly retains prior exact choices or rejects replacement. No TXT output.
+      - Built stripped Linux binary from that exact artifact through Go overlay, preserving repository seed; actual API smoke all4 platforms passed with revision matching the artifact hash and loader options/recommendations. Same artifact used for Linux amd64, Windows amd64 and macOS arm64 builds. Linux build hashes match; other platforms compile-only. Temporary overlay removed. The release-build convenience target sequences the individually verified generation/validation/build commands; no remote CD workflow executed.
+      - Actual onboarding and import browser suites passed2+2 with zero skips on the generated-catalog binary. make test passed65 frontend tests with24 default opt-in skips, zero Svelte check errors/warnings, static build and all Go suites. Final go test ./..., go vet ./..., make build and focused catalog race tests passed. No Svelte authored source change.
+      - Metadata-only acquisition; newer Forge/NeoForge naming remains unmapped rather than treated as supported. No actual installer/Java/Minecraft launch claimed. README/dependency manifests unchanged; docs/development/version-catalog.md describes the CD artifact handoff and fail-closed build entrypoints.
+      - git diff --check passed; owned test servers closed, no catalog release process remained, prior browser sessions untouched. Actual artifacts retained in /tmp/opencode; no commit/push/release or existing service change.
+      - User requested ignoring generated JSON before committing. Preserved local generated catalog, removed it from the index and added specific ignore; tracked small catalog-default.json provides clean-checkout fallback. Release generator/validator retain default exact choices. With-generated go test ./... passed; overlay removing generated input passed provider/app tests and compiled native binary; real generated binary API smoke verified the exact JSON SHA256 and all four platform fields. go vet and diff checks passed.

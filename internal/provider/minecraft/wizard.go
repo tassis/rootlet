@@ -3,34 +3,59 @@ package minecraft
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 
 	"github.com/tassis/rootlet/internal/provider"
+	managedprovider "github.com/tassis/rootlet/internal/provider/minecraft/managed"
 	"github.com/tassis/rootlet/internal/server"
 )
 
-//go:embed catalog-data.json
-var catalogData []byte
+// The mandatory default also matches the pattern on a clean checkout.
+//
+//go:embed catalog-*.json
+var catalogs embed.FS
 
 type Wizard struct {
-	catalog VersionCatalogService
-	codec   *Codec
+	catalog  *managedprovider.VersionReport
+	revision string
+	codec    *Codec
 }
 
-type VersionCatalog struct {
-	LatestRelease string   `json:"latestRelease"`
-	Versions      []string `json:"versions"`
-	Stale         bool     `json:"stale"`
-}
-type VersionCatalogService interface {
-	MinecraftVersions(context.Context) (VersionCatalog, error)
+func NewWizard() *Wizard { return wizardFromCatalogs(catalogs) }
+
+func wizardFromCatalogs(files fs.FS) *Wizard {
+	seed, err := fs.ReadFile(files, "catalog-default.json")
+	if err != nil {
+		return newWizard(nil)
+	}
+	data, err := fs.ReadFile(files, "catalog-data.json")
+	if errors.Is(err, fs.ErrNotExist) {
+		return newWizard(seed)
+	}
+	if err != nil {
+		return newWizard(nil)
+	}
+	generated, err := managedprovider.ParseVersionReport(data, true)
+	previous, seedErr := managedprovider.ParseVersionReport(seed, false)
+	if err != nil || seedErr != nil || generated.CheckRetainedVersions(previous) != nil {
+		return newWizard(nil)
+	}
+	return newWizard(data)
 }
 
-func NewWizard(catalog VersionCatalogService) *Wizard {
-	return &Wizard{catalog: catalog, codec: NewCodec()}
+func newWizard(data []byte) *Wizard {
+	w := &Wizard{codec: NewCodec()}
+	catalog, err := managedprovider.ParseVersionReport(data, false)
+	if err == nil && !catalog.Partial {
+		w.catalog = &catalog
+		w.revision = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	return w
 }
 
 func jsonValue(value any) json.RawMessage { data, _ := json.Marshal(value); return data }
@@ -76,35 +101,34 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 	var latestRelease string
 	loaderVersions := []string{}
 	if managed && config.Platform != "" {
-		var maintained struct {
-			Minecraft []string                       `json:"minecraft"`
-			Platforms map[string]map[string][]string `json:"platforms"`
-		}
-		_ = json.Unmarshal(catalogData, &maintained)
-		status := &provider.CatalogStatus{State: provider.CatalogUnavailable, Message: "Version catalog is unavailable. Retry."}
+		status := &provider.CatalogStatus{State: provider.CatalogUnavailable, Message: "Embedded version catalog is unavailable."}
+		var recommendedLoader string
 		if w.catalog != nil {
-			catalog, err := w.catalog.MinecraftVersions(ctx)
-			if err == nil {
-				status.State = provider.CatalogFresh
-				if catalog.Stale {
-					status.State = provider.CatalogStale
-				}
-				status.Message = ""
-				versions = append([]string{}, catalog.Versions...)
-				latestRelease = catalog.LatestRelease
-				if byVersion, ok := maintained.Platforms[config.Platform]; ok {
-					versions = []string{}
-					for _, version := range maintained.Minecraft {
-						if _, exists := byVersion[version]; exists && slices.Contains(catalog.Versions, version) {
-							versions = append(versions, version)
-						}
+			catalog := w.catalog
+			status.State = provider.CatalogStale
+			status.Message = "Showing embedded release catalog."
+			if catalog.GeneratedAt != "" {
+				status.Message += " Retrieved " + catalog.GeneratedAt + "."
+			}
+			versions = slices.Clone(catalog.Minecraft)
+			latestRelease = catalog.LatestRelease
+			if config.Platform != "vanilla" {
+				byVersion := catalog.Platforms[config.Platform]
+				versions = []string{}
+				for _, version := range catalog.Minecraft {
+					if len(byVersion[version])+len(catalog.Previews[config.Platform][version]) > 0 || (config.Platform == "forge" && catalog.GeneratedAt == "" && managedprovider.SupportsForgeGame(version)) {
+						versions = append(versions, version)
 					}
-					loaderVersions = append(loaderVersions, byVersion[config.Version]...)
 				}
-				status.Revision = fmt.Sprintf("%x", sha256.Sum256(append(jsonValue(catalog), catalogData...)))
-				if config.Version != "" && !slices.Contains(versions, config.Version) {
-					result.Diagnostics = append(result.Diagnostics, configDiagnostic("unsupported-version", "config.version", "The selected game version is not available for this platform."))
+				loaderVersions = append(loaderVersions, byVersion[config.Version]...)
+				if len(loaderVersions) > 0 {
+					recommendedLoader = loaderVersions[0]
 				}
+				loaderVersions = append(loaderVersions, catalog.Previews[config.Platform][config.Version]...)
+			}
+			status.Revision = w.revision
+			if config.Version != "" && !slices.Contains(versions, config.Version) {
+				result.Diagnostics = append(result.Diagnostics, configDiagnostic("unsupported-version", "config.version", "The selected game version is not available for this platform."))
 			}
 		}
 		result.Catalog = status
@@ -133,8 +157,8 @@ func (w *Wizard) Describe(ctx context.Context, draft provider.OnboardingDraft) (
 			} else if status.State == provider.CatalogUnavailable {
 				field.OptionsStatus = provider.OptionsUnavailable
 			}
-			if field.OptionsStatus == provider.OptionsReady && len(loaderVersions) > 0 {
-				field.SuggestedValue = jsonValue(loaderVersions[0])
+			if field.OptionsStatus == provider.OptionsReady && recommendedLoader != "" {
+				field.SuggestedValue = jsonValue(recommendedLoader)
 			}
 			fields = append(fields, field)
 			if config.PlatformVersion == nil {
