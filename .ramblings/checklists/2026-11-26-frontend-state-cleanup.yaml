@@ -1,0 +1,102 @@
+version: 1
+plan: .ramblings/plans/2026-11-26-frontend-state-cleanup.md
+brief: .ramblings/briefs/2026-11-26-frontend-state-cleanup.md
+status: completed
+active_task: null
+updated_at: '2026-11-27'
+next_action: 六項前端整理已完成；32個一般前端 tests、15個實際 browser cases、check/build、完整 Go suites 與 vet 通過。依使用者明確要求將本輪 frontend/tests/artifacts 一併提交，後續有新需求再接續；未 push／部署。
+blockers: []
+decisions:
+  source: explicit_frontend_cleanup_planning_request_2026_11_26
+  planning_only: false
+  baseline_commit: c9edbbe
+  execution_baseline_commit: 296b2a1
+  mission_context: product_foundation_remains_paused_no_phase_resume
+  component_organization: keep_cohesive_resource_state_and_ui_together_avoid_technical_type_or_method_splits
+  state_ownership: preserve_pre_authority_session_and_post_authority_editor_as_distinct_contracts
+  change_policy: preserve_normal_ux_fix_only_evidenced_async_safety_and_remove_text_driven_readonly
+locked_requirements:
+  - no_implementation_until_user_requests_execution
+  - no_ui_redesign_or_new_state_management_dependency
+  - no_backend_api_schema_identity_or_runtime_policy_changes
+  - separate_configuration_and_inventory_read_ownership
+  - configuration_editor_usable_without_waiting_for_inventory_keep_selected_runtime_while_pending
+  - browser_editor_cases_seed_valid_authority_and_use_real_lifecycle_entry_points
+  - never_treat_submitted_writes_as_cancellable_reads_or_blindly_retry
+  - preserve_new_page_dirty_state_and_successful_save_confirmation
+  - declare_target_readonly_from_server_policy_not_label_text
+  - preserve_raw_argv_explicit_empty_values_imports_and_missing_runtime_ids
+  - preserve_distinct_stdin_command_defaults_between_editors
+  - reset_presentation_only_on_explicit_snapshot_load_not_ordinary_selection
+  - preserve_import_review_create_and_exact_authority_recovery
+  - preserve_static_spa_and_single_binary_embedding
+  - frontend_cross_directory_imports_use_package_aliases
+  - changed_svelte_files_require_mcp_docs_and_clean_autofixer
+  - new_tests_focus_on_business_and_data_safety_not_mapping_or_component_counts
+  - no_automatic_commit_push_deploy_or_user_service_restart
+tasks:
+  - id: 1
+    title: 核對基線與建立可重入驗證入口
+    status: completed
+    depends_on: []
+    evidence:
+      - Execution starts at296b2a1 merge; diff from c9edbbe adds LICENSE only, no relevant source/test changes. Existing three untracked planning artifacts preserved.
+      - Svelte skills and MCP list-sections/get-documentation read for state/props/derived/attach/lifecycle/bind/navigation.
+      - npm test passed32 with four opt-in browser cases skipped; npm run check zero errors/warnings and npm run build static SPA passed. No DOM evidence claimed for skipped cases.
+      - Reviewed config/inventory/read/write/dirty owners and snapshot-reset paths. Existing stdin command defaults differ and will remain unchanged.
+  - id: 2
+    title: Instance editor async ownership 與 dirty 保護
+    status: completed
+    depends_on: [1]
+    evidence:
+      - Baseline /tmp/opencode/rootlet-frontend-baseline failed all three new real browser repros for the intended reasons — late configuration response cleared Settings dirty, inventory blocked valid config, late successful PUT closed editor B. All runner-owned processes/sessions were closed.
+      - Added isolated instance-editor-browser.test.js runner with public bootstrap/revision seeding, owned roots/dynamic loopback ports and explicit transport fixtures; no real Java install or execution.
+      - Config reads, inventory reads and queued dirty callbacks now have disposal/request/draft ownership guards. Valid config renders before inventory; pending preserves saved runtime ID and inventory failures are separate from config failure.
+      - Save promotes confirmed authority through existing callback while parent revision remains frozen, rebases newer edits and guards old scope navigation/dirty writes. Stale successful writes refetch current authority instead of publishing old payloads. Manifest callback scope guarded too.
+      - Changed Svelte autofixer clean, npm run check zero errors/warnings and npm run build passed; rebuilt /tmp/opencode/rootlet-frontend-cleanup.
+      - ROOTLET_EDITOR_BINARY=/tmp/opencode/rootlet-frontend-cleanup ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/instance-editor-browser.test.js — six cases passed, none skipped, covering baseline repros, late inventory success/failure after remount and pending-edit rebase/normal close despite readiness503. One PUT per explicit Save, no retry.
+      - Follow-up reproduced same-mounted stale ACK hiding an already observed external revision. Added pre-publication and post-refresh known-authority equality fences; no revision ordering assumption, stale ACK refetches without overwriting baseline/authority or closing the form. Final two cases cover authority observed before ACK and during refresh.
+      - Final rebuilt binary passed all11 editor cases with none skipped, including readonly matrix from Task3 and both authority-fence paths.
+  - id: 3
+    title: launch target 宣告式 readonly
+    status: completed
+    depends_on: [2]
+    evidence:
+      - Target fields now directly bind readonly/title to document.identityLocked; attachDialog only shows/closes and no longer reads labels/headings or policy. updateJava target guard remains. Added stable data-field metadata for existing controls, no new argfile editor.
+      - Svelte autofixer clean, npm run check/build passed; npm test passed32 with13 opt-in cases skipped. No DOM claim from default skips.
+      - Rebuilt /tmp/opencode/rootlet-frontend-cleanup and ran instance-editor-browser.test.js; all nine cases passed with none skipped.
+      - Java/script used-policy and running states are explicitly labelled transport UI fixtures; targets transition editable-to-readonly while daily fields stay enabled. Exec case performs real owned cat Start/Stop, verifies persisted identity lock, saves daily argv and name, and checks running-state fieldset disabling. Runner stops only owned fixture processes and awaits server exit.
+  - id: 4
+    title: onboarding presentation reset 與 raw argv 遷移收斂
+    status: completed
+    depends_on: [3]
+    evidence:
+      - Added component-local resetDraftPresentation and transferServerArgumentInput operations. Saved/import callers set their own source/phase and share only full-snapshot presentation cleanup; ordinary edits/selections keep their existing session semantics. No new component, state module, global singleton or changed stdin defaults.
+      - Svelte autofixer clean; npm test passed32 with13 opt-in skips and check/build passed.
+      - Expanded root import browser case first creates old local name/heap plus unfinished JVM quote, then imports into the same wizard and verifies old raw/error presentation is gone and imported values are ready.
+      - Expanded ordinary browser case creates a real concurrent CAS change, verifies attempted raw args survive rejected save, then explicit Reload saved Instance installs canonical args/name/runtime and clears obsolete presentation.
+      - Rebuilt /tmp/opencode/rootlet-frontend-cleanup; both import cases and both ordinary/Managed cases passed with none skipped (onboarding URLs42899/39929). Existing desktop/narrow geometry, stale reply, defaults, loader pinning, source preservation and lost-response assertions remain intact. Two manual servers were verified offline/no game PID and shut down; import runners cleaned their own processes/sessions.
+  - id: 5
+    title: 模板可讀性與 layout intent 命名
+    status: completed
+    depends_on: [4]
+    evidence:
+      - Expanded touched editor/server-arguments/runtime/stop-policy templates and nested branch logic; DOM hierarchy, CSS and accessible strings retained. Onboarding heading/help are derived presentation values, preserving exact label text while removing nested inline conditions.
+      - Layout now names onboardingRequestId and onboardingImportSeed, with explicit persistent entry-context comment; counter increments/rekey/restart behavior and global polling/authority ownership unchanged.
+      - All three changed Svelte files passed autofixer; npm test/check/build passed. Final rebuilt binary passed import cases2/2 and ordinary/Managed cases2/2 (URLs36177/41705), plus editor cases11/11.
+      - Final regression exposed a test synchronization assumption — absence of a version input was accepted before the external description settled, and a later Managed recommendation could legitimately add metadata. Test now selects the required platform and waits for a current external description, explicitly clears final external metadata and asserts it is absent after creation; business expectations were not weakened.
+  - id: 6
+    title: 整體驗證與證據收尾
+    status: completed
+    depends_on: [5]
+    evidence:
+      - Final make test passed — npm ci audit zero vulnerabilities,32 frontend unit/business tests passed,15 opt-in browser cases skipped by default, Svelte check zero errors/warnings, static SPA build and complete go test ./... suites passed. go vet ./... and git diff --check passed.
+      - All three changed Svelte files (InstanceConfiguration, InstanceOnboarding, layout) passed MCP autofixer with no issues/suggestions after their changes; final InstanceConfiguration authority-fence change was rechecked before rebuilding.
+      - Final product snapshot rebuilt as /tmp/opencode/rootlet-frontend-cleanup; ROOTLET_EDITOR_BINARY with --no-sandbox passed11/11 actual editor browser cases, including stale reads/dirty, independent inventory, old and same-owner delayed writes, rebase/refresh failure, readonly matrices and genuine owned exec locking/daily saves.
+      - ROOTLET_IMPORT_BINARY with the same rebuilt product passed2/2 root/upload browser cases, including prior malformed local presentation reset, explicit Create, unchanged source bytes and lost-response recovery without retry.
+      - ROOTLET_ONBOARDING_URL=http://127.0.0.1:36177 ROOTLET_MANAGED_URL=http://127.0.0.1:41705 ROOTLET_BROWSER_ARGS=--no-sandbox node --test test/onboarding-browser.test.js passed2/2 with no skips. Includes saved-snapshot conflict/reload, original defaults/runtime management, stale describe fencing and desktop1280x900/narrow390x844 geometry/focus assertions.
+      - Final diff scope is three product Svelte files, two expanded browser suites, one new owned editor suite and this plan/brief/checklist. No internal/backend, go.mod/sum, web package/lockfile, API/schema or generated source edits.
+      - Browser runners closed their own sessions and awaited owned Rootlet exits; genuine fixture exec processes stopped. All four manually launched server pairs from intermediate/final regressions were verified offline with no owned game PID before shutdown. Existing user services/roots and other sessions untouched.
+    notes:
+      - Java/script used/running policy and inventory/install failure paths are explicitly labelled UI/transport fixtures; these are not evidence of actual Java installation or execution. Actual generic cat Start/Stop exercises first-use locking only in owned throwaway roots.
+      - No real Minecraft install/start, EULA acceptance, Windows execution, user-root modification, push/deploy, history rewrite or paused-mission change claimed. Commit explicitly requested by the user after completion. Existing normal UI behavior and editor-specific stdin defaults retained; only asynchronous safety and presentation organization changed.

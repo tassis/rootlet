@@ -1,7 +1,7 @@
 <script lang="ts">
   import { afterNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { onDestroy } from 'svelte';
+  import { getContext, onDestroy } from 'svelte';
   import { AlertTriangle, Box, Cpu, Download, FileInput, Pencil, RefreshCw, Save, Settings2, X } from '@lucide/svelte';
   import InstanceManifestDialog from '#components/InstanceManifestDialog.svelte';
   import { formatArguments, parseArguments } from '#lib/arguments.js';
@@ -14,7 +14,6 @@
     type JavaRuntimeDescriptor
   } from '#lib/api/rootlet.ts';
   import type { Instance, InstanceDefinition, InstanceLocalState, ServerStatus } from '#lib/rootlet.ts';
-  import { getContext } from 'svelte';
   import { serverContextKey, type ServerContext } from '#lib/rootlet.ts';
   import { minecraftIdentity } from '#lib/providers/minecraft.ts';
 
@@ -38,6 +37,14 @@
   let jvmArgsText = $state('');
   let runtimes = $state.raw<JavaRuntimeDescriptor[]>([]);
   let runtimeScanning = $state(false);
+  let runtimeError = $state('');
+  let notice = $state('');
+  let disposed = false;
+  let configurationRead = 0;
+  let inventoryRead = 0;
+  let draftEpoch = 0;
+  let editorEpoch = 0;
+  let saveRequest = 0;
 
   const action = $derived(page.url.searchParams.get('action'));
   const requestedSection = $derived.by<EditorSection | undefined>(() => {
@@ -48,16 +55,29 @@
   const dialogMode = $derived(action === 'export' && document?.state === 'valid' ? 'export' : action === 'import' && !document?.exists ? 'import' : undefined);
   const dirty = $derived(Boolean(definition && local && baseline && snapshot() !== baseline));
   const managed = $derived(definition?.setup.mode === 'managed');
+  const identityLocked = $derived(Boolean(document?.identityLocked));
+  const fixedTargetTitle = 'The launch target is fixed after setup or execution starts.';
   const gameConfig = $derived(minecraftIdentity(definition));
   const { initializeInstance } = getContext<ServerContext>(serverContextKey);
   const runtimePolicy = $derived(local?.java?.runtime ?? 'auto');
   const editorTitle = $derived(requestedSection === 'identity' ? 'Edit Instance name' : 'Edit execution');
   const externallyChanged = $derived(Boolean(document?.revision && instance.configuration.revision && document.revision !== instance.configuration.revision));
 
-  onDestroy(() => onDirtyChange(false));
+  onDestroy(() => {
+    disposed = true;
+    configurationRead++;
+    inventoryRead++;
+    saveRequest++;
+    onDirtyChange(false);
+  });
   afterNavigate(({ from, to }) => {
-    if (from?.url.searchParams.get('action') === 'configuration' && to?.url.searchParams.get('action') !== 'configuration' && document) {
-      applyDocument(document);
+    if (from?.url.searchParams.get('action') === 'configuration' &&
+      (to?.url.searchParams.get('action') !== 'configuration' || from.url.searchParams.get('section') !== to?.url.searchParams.get('section'))) {
+      editorEpoch++;
+      saving = false;
+      error = '';
+      notice = '';
+      if (document) applyDocument(document);
     }
   });
   void load();
@@ -89,10 +109,16 @@
     const jvmArgs = parsedArguments(jvmArgsText);
     if (args.args) setProcessArgs(value, args.args);
     if (value.process.family === 'java' && jvmArgs.args) value.process.java.jvmArgs = jvmArgs.args;
-    return JSON.stringify({ definition: value, local: $state.snapshot(local), invalidArgs: args.error || null, invalidJvmArgs: value.process.family === 'java' ? jvmArgs.error || null : null });
+    return JSON.stringify({
+      definition: value,
+      local: $state.snapshot(local),
+      invalidArgs: args.error || null,
+      invalidJvmArgs: value.process.family === 'java' ? jvmArgs.error || null : null
+    });
   }
 
   function applyDocument(configuration: InstanceConfigurationDocument) {
+    draftEpoch++;
     document = configuration;
     if (configuration.definition && configuration.local) {
       definition = structuredClone(configuration.definition);
@@ -109,35 +135,63 @@
   }
 
   function reportDirty() {
-    queueMicrotask(() => onDirtyChange(snapshot() !== baseline));
+    const epoch = ++draftEpoch;
+    queueMicrotask(() => {
+      if (!disposed && epoch === draftEpoch) onDirtyChange(snapshot() !== baseline);
+    });
   }
 
   async function load() {
+    const request = ++configurationRead;
+    const epoch = draftEpoch;
     loading = true;
     error = '';
+    const pending = getInstanceConfiguration();
+    void loadJavaInventory();
     try {
-      const [configuration, inventory] = await Promise.all([getInstanceConfiguration(), getJavaInventory().catch(() => ({ runtimes: [] }))]);
-      runtimes = inventory.runtimes;
+      const configuration = await pending;
+      if (disposed || request !== configurationRead) return;
+      if (epoch !== draftEpoch) {
+        error = 'Your input changed while loading. Reload when ready to replace this draft.';
+        return;
+      }
       applyDocument(configuration);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to load instance configuration';
+      if (!disposed && request === configurationRead) error = cause instanceof Error ? cause.message : 'Unable to load instance configuration';
     } finally {
-      loading = false;
+      if (!disposed && request === configurationRead) loading = false;
+    }
+  }
+
+  async function loadJavaInventory(refreshReadiness = false) {
+    if (disposed || runtimeScanning) return;
+    const request = ++inventoryRead;
+    const ownsRead = () => !disposed && request === inventoryRead;
+    runtimeScanning = true;
+    runtimeError = '';
+    try {
+      const inventory = await getJavaInventory();
+      if (!ownsRead()) return;
+      runtimes = inventory.runtimes;
+      if (refreshReadiness) await onSaved();
+    } catch (cause) {
+      if (ownsRead()) runtimeError = cause instanceof Error ? cause.message : 'Unable to refresh installed Java runtimes';
+    } finally {
+      if (ownsRead()) runtimeScanning = false;
     }
   }
 
   async function refreshJavaRuntimes() {
-    if (runtimeScanning) return;
-    runtimeScanning = true;
-    error = '';
-    try {
-      runtimes = (await getJavaInventory()).runtimes;
-      await onSaved();
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to refresh installed Java runtimes';
-    } finally {
-      runtimeScanning = false;
-    }
+    await loadJavaInventory(true);
+  }
+
+  function configurationBaseline(configuration: InstanceConfigurationDocument) {
+    return JSON.stringify({ definition: configuration.definition, local: configuration.local, invalidArgs: null, invalidJvmArgs: null });
+  }
+
+  function currentAuthorityMatches(...revisions: (string | null)[]) {
+    const current = instance.configuration;
+    return current.exists && current.state === 'valid' && current.revision !== null && revisions.includes(current.revision);
   }
 
   function updateJava(field: 'initialHeap' | 'maximumHeap' | 'jar' | 'unixArgsFile' | 'windowsArgsFile', value: string | null) {
@@ -149,7 +203,9 @@
 
   function changeStop(method: 'stdin' | 'terminate' | 'kill') {
     if (!definition) return;
-    definition.process.stop = method === 'stdin' ? { method, command: 'stop', timeoutSeconds: 30 } : method === 'terminate' ? { method, command: null, timeoutSeconds: 30 } : { method, command: null, timeoutSeconds: null };
+    if (method === 'stdin') definition.process.stop = { method, command: 'stop', timeoutSeconds: 30 };
+    else if (method === 'terminate') definition.process.stop = { method, command: null, timeoutSeconds: 30 };
+    else definition.process.stop = { method, command: null, timeoutSeconds: null };
   }
 
   function quoteArgument(value: string) {
@@ -163,7 +219,10 @@
       const java = definition.process.java;
       const jvmArgs = parsedArguments(jvmArgsText).args ?? java.jvmArgs;
       const memoryArgs = [java.initialHeap ? `-Xms${java.initialHeap}` : '', java.maximumHeap ? `-Xmx${java.maximumHeap}` : ''].filter(Boolean);
-      const target = managed ? '<managed server.jar>' : java.mode === 'jar' ? (java.jar ?? '<server.jar>') : '<managed argument file>';
+      let target: string;
+      if (managed) target = '<managed server.jar>';
+      else if (java.mode === 'jar') target = java.jar ?? '<server.jar>';
+      else target = '<managed argument file>';
       const launch = java.mode === 'jar' || managed ? ['-jar', target] : ['@<argument-file>'];
       return ['java', ...jvmArgs, ...memoryArgs, ...launch, ...args].map(quoteArgument).join(' ');
     }
@@ -172,7 +231,7 @@
   }
 
   async function save() {
-    if (!definition || !local || !document?.revision || serverStatus !== 'offline' || saving) return;
+    if (disposed || !definition || !local || !document?.revision || serverStatus !== 'offline' || saving) return;
     const args = parsedArguments(argsText);
     const jvmArgs = parsedArguments(jvmArgsText);
     if (!args.args || (definition.process.family === 'java' && !jvmArgs.args)) {
@@ -181,51 +240,105 @@
     }
     setProcessArgs(definition, args.args);
     if (definition.process.family === 'java') definition.process.java.jvmArgs = jvmArgs.args!;
+    const submitted = snapshot();
+    const epoch = editorEpoch;
+    const request = ++saveRequest;
+    const section = requestedSection;
+    const notifySaved = onSaved;
+    const ownsSave = () => !disposed && request === saveRequest && epoch === editorEpoch &&
+      page.url.pathname === '/instance' && requestedSection === section;
+    const update = {
+      expectedExists: true,
+      revision: document.revision,
+      definition: structuredClone($state.snapshot(definition)),
+      local: structuredClone($state.snapshot(local))
+    };
     saving = true;
     error = '';
+    notice = '';
+    let persisted = false;
     try {
-      applyDocument(await saveInstanceConfiguration({ expectedExists: true, revision: document.revision, definition, local }));
-      await onSaved();
-      closeEditor(false);
+      const saved = await saveInstanceConfiguration(update);
+      persisted = true;
+      if (!ownsSave()) {
+        // The write happened, but its old payload must not replace newer authority
+        // or manipulate another editor. Refresh global state from the server.
+        await notifySaved();
+        return;
+      }
+      if (!currentAuthorityMatches(update.revision, saved.revision)) {
+        // Another revision is already known. Do not optimistically publish an
+        // older acknowledgment or replace this editor's conflict/baseline.
+        await notifySaved();
+        if (ownsSave()) notice = 'Submitted settings were saved, but configuration changed again. Reload latest before continuing.';
+        return;
+      }
+      document = saved;
+      baseline = configurationBaseline(saved);
+      // Keep the parent revision frozen until confirmation/refresh finishes;
+      // otherwise our own successful revision change can dispose this editor.
+      try {
+        await notifySaved({ configuration: saved, readiness: null });
+      } catch {
+        if (ownsSave()) notice = 'Configuration was saved. Refresh the Instance to update readiness.';
+      }
+      if (!ownsSave()) return;
+      if (!currentAuthorityMatches(saved.revision)) {
+        notice = 'Submitted settings were saved, but configuration changed again. Reload latest before continuing.';
+        return;
+      }
+      if (snapshot() === submitted) {
+        closeEditor(false);
+      } else {
+        notice ||= 'Submitted settings were saved. Your newer edits remain unsaved.';
+        onDirtyChange(snapshot() !== baseline);
+      }
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : 'Unable to save configuration';
+      if (ownsSave()) {
+        if (persisted) notice = 'Configuration was saved. Refresh the Instance to update readiness.';
+        else error = cause instanceof Error ? cause.message : 'Unable to save configuration';
+      }
     } finally {
-      saving = false;
+      if (ownsSave()) saving = false;
     }
   }
 
   function attachDialog(node: HTMLDialogElement) {
     node.showModal();
-    if (document?.identityLocked) {
-      for (const label of node.querySelectorAll('label')) {
-        const title = label.firstChild?.textContent?.trim() ?? '';
-        const target = /server jar|script|(?:argument|args).?file/i.test(title) || label.closest('section')?.querySelector('h3')?.textContent === 'Executable target';
-        const input = label.querySelector('input');
-        if (target && input) { input.readOnly = true; input.title = 'The launch target is fixed after setup or execution starts.'; }
-      }
-    }
     return () => node.close();
   }
 
   function openAction(next: 'import' | 'export') { void goto(`/instance?action=${next}`); }
   function openEditor(section: EditorSection) {
+    editorEpoch++;
+    saving = false;
+    error = '';
+    notice = '';
     if (document) applyDocument(document);
     void goto(`/instance?action=configuration&section=${section}`);
   }
   function closeEditor(confirmDiscard = true) {
+    if (disposed) return;
     if (confirmDiscard && dirty && !window.confirm('Discard unsaved Instance changes?')) return;
+    editorEpoch++;
+    saving = false;
     if (document) applyDocument(document);
     void goto('/instance', { replaceState: true });
   }
-  function closeManifestDialog() { return goto('/instance', { replace: true }); }
+  function closeManifestDialog() {
+    if (!disposed && dialogMode) return goto('/instance', { replace: true });
+  }
   function reloadExternalConfiguration() {
     if (dirty && !window.confirm('Discard this draft and load the externally changed configuration?')) return;
     void load();
   }
   async function manifestSaved(confirmation?: BootstrapConfirmation) {
-    if (confirmation) applyDocument(confirmation.configuration);
-    else await load();
-    await onSaved(confirmation);
+    const notifySaved = onSaved;
+    if (!disposed && dialogMode) {
+      if (confirmation) applyDocument(confirmation.configuration);
+      else await load();
+    }
+    await notifySaved(!disposed && dialogMode ? confirmation : undefined);
   }
 </script>
 
@@ -281,28 +394,110 @@
       <form oninput={reportDirty} onchange={reportDirty} onsubmit={(event) => { event.preventDefault(); void save(); }}>
         <div class="dialog-body">
           {#if serverStatus !== 'offline'}<div class="message"><AlertTriangle size={16} /> Configuration is read-only while the server is {serverStatus}.</div>{/if}
-          {#if error}<div class="message error" role="alert"><AlertTriangle size={16} /> {error}</div>{/if}
+            {#if error}<div class="message error" role="alert"><AlertTriangle size={16} /> {error}</div>{/if}
+            {#if notice}<div class="message" role="status">{notice}</div>{/if}
           {#if externallyChanged}<div class="message" role="status"><AlertTriangle size={16} /> Configuration changed outside this editor. Your draft is preserved.<button type="button" onclick={reloadExternalConfiguration}>Reload latest</button></div>{/if}
           <fieldset disabled={serverStatus !== 'offline'}>
             {#if requestedSection === 'identity'}
-              <label>Display name<input value={definition.name ?? ''} oninput={(event) => definition!.name = event.currentTarget.value || null} /></label>
+              <label>Display name<input data-field="name" value={definition.name ?? ''} oninput={(event) => definition!.name = event.currentTarget.value || null} /></label>
             {:else}
               <section class="command-review"><span>COMMAND SHAPE</span><code>{commandPreview()}</code><p>{managed ? 'Rootlet owns the generated server target. Review the command shape and tune only the runtime and arguments.' : 'The final command is resolved from this local configuration.'}</p></section>
               {#each instance.launch.warnings as warning (warning)}<div class="launch-warning"><AlertTriangle size={14} /><span>{warning}</span></div>{/each}
-              <section class="editor-card"><h3>Server arguments</h3><label>Arguments<textarea rows="3" bind:value={argsText} placeholder='nogui --name "My server"'></textarea><small>Separate arguments with spaces. Wrap values containing spaces in quotes.</small></label></section>
+              <section class="editor-card">
+                <h3>Server arguments</h3>
+                <label>Arguments
+                  <textarea data-field={`process.${definition.process.family}.args`} rows="3" bind:value={argsText} placeholder='nogui --name "My server"'></textarea>
+                  <small>Separate arguments with spaces. Wrap values containing spaces in quotes.</small>
+                </label>
+              </section>
               {#if definition.process.family === 'java'}
-                <section class="editor-card"><div class="editor-card-heading"><h3>Java environment</h3><button type="button" disabled={runtimeScanning} onclick={refreshJavaRuntimes}><span class:spin={runtimeScanning}><RefreshCw size={13} /></span> {runtimeScanning ? 'Scanning' : 'Refresh'}</button></div><div class="form-grid">
-                  <label>Local runtime<select bind:value={local!.java!.runtime}><option value="auto">Match declared Java version</option>{#if local!.java!.runtime !== 'auto' && !runtimes.some((runtime) => runtime.id === local!.java!.runtime)}<option value={local!.java!.runtime}>Selected runtime · unavailable</option>{/if}{#each runtimes as runtime (runtime.id)}<option value={runtime.id} disabled={!runtime.valid}>{runtime.displayName}{runtime.valid ? ` · Java ${runtime.major ?? '?'}` : ' · unavailable'}</option>{/each}</select></label>
-                  <label>Initial heap<input value={definition.process.java.initialHeap ?? ''} placeholder="1G" oninput={(event) => updateJava('initialHeap', event.currentTarget.value)} /></label><label>Maximum heap<input value={definition.process.java.maximumHeap ?? ''} placeholder="4G" oninput={(event) => updateJava('maximumHeap', event.currentTarget.value)} /></label>{#if !managed && definition.process.java.mode === 'jar'}<label class="wide">Server JAR<input value={definition.process.java.jar ?? ''} oninput={(event) => updateJava('jar', event.currentTarget.value)} /></label>{/if}<label class="wide">JVM arguments<textarea rows="3" bind:value={jvmArgsText} placeholder='-XX:+UseG1GC -Dlabel="My server"'></textarea><small>These values are passed directly to Java before the memory and server arguments.</small></label>
-                </div></section>
-              {:else if definition.process.family === 'script'}<section class="editor-card"><h3>Script targets</h3><div class="form-grid"><label>Unix script<input bind:value={definition.process.script.unix} /></label><label>Windows script<input bind:value={definition.process.script.windows} /></label></div></section>
-              {:else}<section class="editor-card"><h3>Executable target</h3><label>Command<input bind:value={definition.process.exec.command} /></label></section>
+                <section class="editor-card">
+                  <div class="editor-card-heading">
+                    <h3>Java environment</h3>
+                    <button type="button" disabled={runtimeScanning} onclick={refreshJavaRuntimes}>
+                      <span class:spin={runtimeScanning}><RefreshCw size={13} /></span>
+                      {runtimeScanning ? 'Scanning' : 'Refresh'}
+                    </button>
+                  </div>
+                  <div class="form-grid">
+                  <label>Local runtime
+                    <select bind:value={local!.java!.runtime}>
+                      <option value="auto">Match declared Java version</option>
+                      {#if local!.java!.runtime !== 'auto' && !runtimes.some((runtime) => runtime.id === local!.java!.runtime)}
+                        <option value={local!.java!.runtime}>Selected runtime · {runtimeScanning ? 'scanning' : 'unavailable'}</option>
+                      {/if}
+                      {#each runtimes as runtime (runtime.id)}
+                        <option value={runtime.id} disabled={!runtime.valid}>{runtime.displayName}{runtime.valid ? ` · Java ${runtime.major ?? '?'}` : ' · unavailable'}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <label>Initial heap
+                    <input data-field="process.java.initialHeap" value={definition.process.java.initialHeap ?? ''} placeholder="1G" oninput={(event) => updateJava('initialHeap', event.currentTarget.value)} />
+                  </label>
+                  <label>Maximum heap
+                    <input data-field="process.java.maximumHeap" value={definition.process.java.maximumHeap ?? ''} placeholder="4G" oninput={(event) => updateJava('maximumHeap', event.currentTarget.value)} />
+                  </label>
+                  {#if !managed && definition.process.java.mode === 'jar'}
+                    <label class="wide">Server JAR
+                      <input data-field="process.java.jar" readonly={identityLocked} title={identityLocked ? fixedTargetTitle : undefined} value={definition.process.java.jar ?? ''} oninput={(event) => updateJava('jar', event.currentTarget.value)} />
+                    </label>
+                  {/if}
+                  <label class="wide">JVM arguments
+                    <textarea data-field="process.java.jvmArgs" rows="3" bind:value={jvmArgsText} placeholder='-XX:+UseG1GC -Dlabel="My server"'></textarea>
+                    <small>These values are passed directly to Java before the memory and server arguments.</small>
+                  </label>
+                  </div>
+                  {#if runtimeError}
+                    <div class="message error" role="alert"><AlertTriangle size={16} /> {runtimeError}</div>
+                  {/if}
+                </section>
+              {:else if definition.process.family === 'script'}
+                <section class="editor-card">
+                  <h3>Script targets</h3>
+                  <div class="form-grid">
+                    <label>Unix script
+                      <input data-field="process.script.unix" readonly={identityLocked} title={identityLocked ? fixedTargetTitle : undefined} bind:value={definition.process.script.unix} />
+                    </label>
+                    <label>Windows script
+                      <input data-field="process.script.windows" readonly={identityLocked} title={identityLocked ? fixedTargetTitle : undefined} bind:value={definition.process.script.windows} />
+                    </label>
+                  </div>
+                </section>
+              {:else}
+                <section class="editor-card">
+                  <h3>Executable target</h3>
+                  <label>Command
+                    <input data-field="process.exec.command" readonly={identityLocked} title={identityLocked ? fixedTargetTitle : undefined} bind:value={definition.process.exec.command} />
+                  </label>
+                </section>
               {/if}
-              <section class="editor-card"><h3>Stop policy</h3><div class="form-grid"><label>Method<select value={definition.process.stop.method} onchange={(event) => changeStop(event.currentTarget.value as 'stdin' | 'terminate' | 'kill')}><option value="stdin">stdin command</option><option value="terminate">Terminate</option><option value="kill">Kill</option></select></label>{#if definition.process.stop.method === 'stdin'}<label>Command<input bind:value={definition.process.stop.command} /></label>{/if}{#if definition.process.stop.method !== 'kill'}<label>Timeout seconds<input type="number" min="1" bind:value={definition.process.stop.timeoutSeconds} /></label>{/if}</div></section>
+              <section class="editor-card">
+                <h3>Stop policy</h3>
+                <div class="form-grid">
+                  <label>Method
+                    <select value={definition.process.stop.method} onchange={(event) => changeStop(event.currentTarget.value as 'stdin' | 'terminate' | 'kill')}>
+                      <option value="stdin">stdin command</option>
+                      <option value="terminate">Terminate</option>
+                      <option value="kill">Kill</option>
+                    </select>
+                  </label>
+                  {#if definition.process.stop.method === 'stdin'}
+                    <label>Command<input bind:value={definition.process.stop.command} /></label>
+                  {/if}
+                  {#if definition.process.stop.method !== 'kill'}
+                    <label>Timeout seconds<input type="number" min="1" bind:value={definition.process.stop.timeoutSeconds} /></label>
+                  {/if}
+                </div>
+              </section>
             {/if}
           </fieldset>
         </div>
-        <footer><button type="button" disabled={saving} onclick={() => closeEditor()}>Cancel</button><button type="submit" class="primary" disabled={!dirty || saving || externallyChanged || serverStatus !== 'offline'}><Save size={15} /> {saving ? 'Saving…' : 'Save changes'}</button></footer>
+        <footer>
+          <button type="button" disabled={saving} onclick={() => closeEditor()}>Cancel</button>
+          <button type="submit" class="primary" disabled={!dirty || saving || externallyChanged || serverStatus !== 'offline'}>
+            <Save size={15} /> {saving ? 'Saving…' : 'Save changes'}
+          </button>
+        </footer>
       </form>
     </div>
   </dialog>

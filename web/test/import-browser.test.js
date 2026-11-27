@@ -90,6 +90,14 @@ for (const source of ['root', 'upload']) {
       browserOpened = true;
       if (source === 'root') {
         browser('wait', '--text', 'Existing Instance detected');
+        click('Set up another way');
+        browser('select', 'select[aria-label="Game"]', 'minecraft-java');
+        click('Existing server JAR');
+        wait(`Boolean(document.querySelector('[data-field="process.java.jvmArgs"]'))`);
+        fill('name', 'Discarded local presentation');
+        fill('process.java.maximumHeap', '9G');
+        fill('process.java.jvmArgs', '-Dold="unfinished');
+        click('Back to detected file');
         click('Import instance.toml');
       } else {
         browser('wait', '--text', 'Import instance.toml');
@@ -112,6 +120,8 @@ for (const source of ['root', 'upload']) {
         assert.equal(value('setup.hook.unix'), 'setup.sh');
         assert.equal(value('setup.hook.timeoutSeconds'), '120');
         assert.equal(value('process.java.initialHeap'), '2G');
+        assert.equal(value('process.java.maximumHeap'), '6G');
+        assert.equal(value('process.java.jvmArgs').includes('unfinished'), false, 'Imported snapshot clears old raw argv and its parser error.');
         click('Later');
         assert.equal((await configuration()).state, 'absent', 'Cancelling imported review must not create authority.');
         click('Review Instance definition');

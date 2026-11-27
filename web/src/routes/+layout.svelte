@@ -74,8 +74,10 @@
   let setupAction = $state<QuickSetupAction>();
   let setupOpen = $state(false);
   let preparationOpen = $state(false);
-  let onboardingVersion = $state(0);
-  let onboardingImport = $state.raw<InstanceImportPreview>();
+  // Rekey identifies an explicit open request. restart remains entry context,
+  // not a one-shot event to consume after the dialog first opens.
+  let onboardingRequestId = $state(0);
+  let onboardingImportSeed = $state.raw<InstanceImportPreview>();
   let logCursor = 0;
   let logGeneration = 0;
   let suppressNextLogReset = false;
@@ -240,14 +242,14 @@
 
   async function initializeInstance() {
     await refreshInstance(true);
-    onboardingImport = undefined;
-    onboardingVersion += 1;
+    onboardingImportSeed = undefined;
+    onboardingRequestId += 1;
   }
 
   async function reviewInstanceImport(preview: InstanceImportPreview) {
     await refreshInstance(true);
-    onboardingImport = preview;
-    onboardingVersion += 1;
+    onboardingImportSeed = preview;
+    onboardingRequestId += 1;
   }
 
   function confirmInitialization(confirmation: BootstrapConfirmation) {
@@ -443,8 +445,18 @@
 <svelte:head><title>{$instance.name} | Rootlet</title></svelte:head>
 
 {#if page.url.searchParams.get('action') !== 'import'}
-{#key onboardingVersion}
-  <InstanceOnboarding instance={$instance} runtime={$runtime} loading={$loading} restart={onboardingVersion > 0} initialImport={onboardingImport} onRefresh={refreshInstance} onConfigurationSaved={() => configurationVersion.update((value) => value + 1)} onGuidedInitialized={promptForEula} onDraftSaved={confirmInitialization} />
+{#key onboardingRequestId}
+  <InstanceOnboarding
+    instance={$instance}
+    runtime={$runtime}
+    loading={$loading}
+    restart={onboardingRequestId > 0}
+    initialImport={onboardingImportSeed}
+    onRefresh={refreshInstance}
+    onConfigurationSaved={() => configurationVersion.update((value) => value + 1)}
+    onGuidedInitialized={promptForEula}
+    onDraftSaved={confirmInitialization}
+  />
 {/key}
 {/if}
 

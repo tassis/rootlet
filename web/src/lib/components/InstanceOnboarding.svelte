@@ -5,8 +5,32 @@
   import { AlertTriangle, Box, Check, FileInput, Gamepad2, HardDrive, Rocket, Terminal, X } from '@lucide/svelte';
   import JavaRuntimeLibrary from '#components/JavaRuntimeLibrary.svelte';
   import { formatArguments, parseArguments } from '#lib/arguments.js';
-  import { bootstrapInstance, describeOnboarding, getInstance, getInstanceConfiguration, getJavaInventory, getProviders, previewInstanceImport, saveInstanceDraft, type BootstrapConfirmation, type InstanceBootstrapRequest, type InstanceConfigurationDocument, type InstanceImportPreview, type JavaInventory } from '#lib/api/rootlet.ts';
-  import { applyManagedSuggestions, changeOnboardingMethod, createDraftSession, deploymentMethods, draftMatchesConfiguration, importedOnboardingDraft, newOnboardingDraft, selectOnboardingDraft, type LaunchMethod } from '#lib/onboarding-draft.js';
+  import {
+    bootstrapInstance,
+    describeOnboarding,
+    getInstance,
+    getInstanceConfiguration,
+    getJavaInventory,
+    getProviders,
+    previewInstanceImport,
+    saveInstanceDraft,
+    type BootstrapConfirmation,
+    type InstanceBootstrapRequest,
+    type InstanceConfigurationDocument,
+    type InstanceImportPreview,
+    type JavaInventory
+  } from '#lib/api/rootlet.ts';
+  import {
+    applyManagedSuggestions,
+    changeOnboardingMethod,
+    createDraftSession,
+    deploymentMethods,
+    draftMatchesConfiguration,
+    importedOnboardingDraft,
+    newOnboardingDraft,
+    selectOnboardingDraft,
+    type LaunchMethod
+  } from '#lib/onboarding-draft.js';
   import { onboardingEntryPhase, transitionOnboarding } from '#lib/onboarding-flow.js';
   import type { OnboardingDescription, OnboardingDraft, OnboardingField, ProviderDescriptor } from '#lib/onboarding.ts';
   import type { Diagnostic, Instance, Runtime } from '#lib/rootlet.ts';
@@ -47,7 +71,12 @@
   const wizard = $derived(phase === 'guided');
   const prompt = $derived(phase === 'prompt');
   const draft = $derived(flow.draft);
-  const method = $derived<LaunchMethod>(draft.setup?.mode === 'managed' ? 'managed' : draft.process?.family === 'script' ? 'script' : draft.process?.family === 'exec' ? 'exec' : 'existing-jar');
+  const method = $derived.by<LaunchMethod>(() => {
+    if (draft.setup?.mode === 'managed') return 'managed';
+    if (draft.process?.family === 'script') return 'script';
+    if (draft.process?.family === 'exec') return 'exec';
+    return 'existing-jar';
+  });
   const usesJava = $derived(draft.process?.family === 'java');
   const description = $derived(flow.results.describe as OnboardingDescription | undefined);
   const inventory = $derived(flow.results.inventory as JavaInventory | undefined);
@@ -77,6 +106,32 @@
   });
   const catalogUnavailable = $derived(description?.catalog?.state === 'unavailable');
   const validationProblem = $derived(flow.errors.describe || (catalogUnavailable ? description?.catalog?.message || 'Version catalog is unavailable. Retry.' : '') || validationIssues[0]?.message);
+  const dialogTitle = $derived.by(() => {
+    if (prompt) return 'Initialize this Instance?';
+    if (wizard) return configuration?.exists ? 'Edit this Instance' : 'Create this Instance';
+    return 'Existing Instance detected';
+  });
+  const validationHeading = $derived.by(() => {
+    if (validationProblem) return 'Check your settings';
+    if (frozen) return 'Saving Instance…';
+    if (flow.descriptionCurrent && description?.canSubmit) return 'Ready to save';
+    return 'Checking parameters…';
+  });
+  const methodHelp = $derived.by(() => {
+    if (!draft.kind) return 'Choose a game to see its deployment methods.';
+    if (method === 'managed') {
+      return imported
+        ? 'Prepare verified provider output using your imported parameters. Review memory for this machine.'
+        : 'Prepare verified provider output. Untouched fields use provider recommendations; review memory for this machine.';
+    }
+    if (method === 'existing-jar') {
+      return java?.mode === 'argfile'
+        ? 'Use the imported Java argument files for this server.'
+        : 'Launch this server from an existing JAR.';
+    }
+    if (method === 'script') return 'Run an explicitly selected Unix or Windows launcher.';
+    return 'Run one executable directly without a shell command string.';
+  });
 
   onDestroy(() => { disposed = true; clearTimeout(describeTimer); session.dispose(); });
 
@@ -104,6 +159,24 @@
     }
   }
 
+  // Complete snapshot loads discard presentation from the previous draft.
+  // Ordinary edits and selections deliberately do not call this reset.
+  function resetDraftPresentation() {
+    rememberedSelections.clear();
+    explicitLoaderPlatforms.clear();
+    argumentText = {};
+    argumentErrors = {};
+    providerError = '';
+    submittedUpdate = undefined;
+    authorityConflict = false;
+  }
+
+  function transferServerArgumentInput(fromKey: string, toKey: string) {
+    const text = argumentText[fromKey];
+    if (text !== undefined) argumentText[toKey] = text;
+    argumentErrors[toKey] = argumentErrors[fromKey] ?? '';
+  }
+
   async function loadSavedDraft() {
     if (frozen) return;
     loadingSaved = true;
@@ -115,13 +188,7 @@
       const value: OnboardingDraft = { ...structuredClone(saved.definition), ...(saved.local.java ? { runtimeId: saved.local.java.runtime } : {}) };
       session.reset(value);
       imported = undefined;
-      rememberedSelections.clear();
-      explicitLoaderPlatforms.clear();
-      argumentText = {};
-      argumentErrors = {};
-      providerError = '';
-      submittedUpdate = undefined;
-      authorityConflict = false;
+      resetDraftPresentation();
       refreshDraftData();
     } catch (cause) {
       if (!disposed) providerError = cause instanceof Error ? cause.message : 'Unable to load the saved Instance.';
@@ -164,7 +231,8 @@
     if (frozen || identityLocked || loadingSaved) return false;
     clearTimeout(describeTimer);
     const available = deploymentMethods(kind);
-    const selectedMethod = nextMethod ?? (kind === draft.kind || available.includes(method) ? method : 'script');
+    const canKeepMethod = kind === draft.kind || available.includes(method);
+    const selectedMethod = nextMethod ?? (canKeepMethod ? method : 'script');
     // Hiding a normal creation choice does not rewrite an already saved/imported
     // external launch contract when its other fields are edited.
     if (!available.includes(selectedMethod) && !(kind === draft.kind && selectedMethod === method && nextMethod === undefined)) return false;
@@ -174,13 +242,19 @@
     if (usesJava) rememberedSelections.set(`${draft.kind}:java`, structuredClone(draft));
     const targetKey = `${kind}:${selectedMethod}${platform === undefined ? '' : `:${platform}`}`;
     const javaSeed = rememberedSelections.get(`${kind}:java`);
-    const remembered = rememberedSelections.get(targetKey) ?? (platform === undefined && javaSeed && (selectedMethod === 'managed' || selectedMethod === 'existing-jar') ? changeOnboardingMethod(javaSeed, selectedMethod) : undefined);
+    let remembered = rememberedSelections.get(targetKey);
+    if (!remembered && platform === undefined && javaSeed && (selectedMethod === 'managed' || selectedMethod === 'existing-jar')) {
+      remembered = changeOnboardingMethod(javaSeed, selectedMethod);
+    }
     const nextDraft = selectOnboardingDraft(draft, { kind, method: selectedMethod, platform }, remembered);
     if (draft.setup?.mode === 'hook' && kind === draft.kind && selectedMethod !== 'managed') nextDraft.setup = structuredClone(draft.setup);
     if (!configuration?.exists && nextDraft.process?.family === 'java') {
       // New Managed deployments are automatic, not silently pinned to the JAR's
       // selection. Remember that explicit JAR choice for the return journey.
-      nextDraft.runtimeId = selectedMethod === 'managed' ? 'auto' : remembered?.runtimeId ?? (method === 'managed' ? 'auto' : draft.runtimeId ?? 'auto');
+      if (selectedMethod === 'managed') nextDraft.runtimeId = 'auto';
+      else if (remembered?.runtimeId != null) nextDraft.runtimeId = remembered.runtimeId;
+      else if (method === 'managed') nextDraft.runtimeId = 'auto';
+      else nextDraft.runtimeId = draft.runtimeId ?? 'auto';
     }
     if (!configuration?.exists && !imported && kind === draft.kind && platform !== undefined && platform !== draft.config?.platform && nextDraft.config) {
       // Recommendations may follow an explicit dependency change, but a value
@@ -188,10 +262,7 @@
       if (!flow.touched['config.version']) delete nextDraft.config.version;
       if (!explicitLoaderPlatforms.has(loaderScope(nextDraft))) delete nextDraft.config.platformVersion;
     }
-    const rawArgs = argumentText[argsKey];
-    const argsError = argumentErrors[argsKey];
-    if (rawArgs !== undefined) argumentText[`process.${nextDraft.process?.family}.args`] = rawArgs;
-    argumentErrors[`process.${nextDraft.process?.family}.args`] = argsError ?? '';
+    transferServerArgumentInput(argsKey, `process.${nextDraft.process?.family}.args`);
     if (!session.choose(nextDraft, platform !== undefined ? 'config.platform' : kind !== draft.kind ? 'kind' : 'method')) return false;
     phaseOverride = 'guided';
     refreshDraftData();
@@ -286,8 +357,19 @@
     authorityConflict = false;
     submittedUpdate = { revision: configuration?.revision ?? null, draft: snapshot, updating: Boolean(configuration?.revision) };
     const update = submittedUpdate;
-    const request: InstanceBootstrapRequest = imported?.source === 'root' ? { source: 'root', draft: snapshot, manifestRevision: imported.manifestRevision ?? '' } : imported ? { source: 'upload', draft: snapshot } : { source: 'guided', draft: snapshot };
-    await finish(await session.submit(() => update.updating && update.revision ? saveInstanceDraft(update.revision, snapshot) : bootstrapInstance(request), readAuthority));
+    let request: InstanceBootstrapRequest;
+    if (imported?.source === 'root') {
+      request = { source: 'root', draft: snapshot, manifestRevision: imported.manifestRevision ?? '' };
+    } else if (imported) {
+      request = { source: 'upload', draft: snapshot };
+    } else {
+      request = { source: 'guided', draft: snapshot };
+    }
+    const saveDraft = () => {
+      if (update.updating && update.revision) return saveInstanceDraft(update.revision, snapshot);
+      return bootstrapInstance(request);
+    };
+    await finish(await session.submit(saveDraft, readAuthority));
   }
 
   function applyImport(preview: InstanceImportPreview) {
@@ -295,13 +377,7 @@
     clearTimeout(describeTimer);
     imported = preview;
     session.reset(importedOnboardingDraft(preview.definition));
-    rememberedSelections.clear();
-    explicitLoaderPlatforms.clear();
-    argumentText = {};
-    argumentErrors = {};
-    providerError = '';
-    submittedUpdate = undefined;
-    authorityConflict = false;
+    resetDraftPresentation();
     phaseOverride = 'guided';
     refreshDraftData();
   }
@@ -357,13 +433,16 @@
     <div class="shell">
       <header>
         <div class="mark"><Rocket size={21} /></div>
-        <div><span>INSTANCE DEFINITION</span><h2 id="onboarding-title">{prompt ? 'Initialize this Instance?' : wizard ? configuration?.exists ? 'Edit this Instance' : 'Create this Instance' : 'Existing Instance detected'}</h2><p>{prompt ? 'Rootlet needs an Instance definition before it can prepare or launch a server.' : 'Saving the Instance does not run setup or start the server. Settings remain editable until setup or execution begins.'}</p></div>
+        <div><span>INSTANCE DEFINITION</span>
+          <h2 id="onboarding-title">{dialogTitle}</h2>
+          <p>{prompt ? 'Rootlet needs an Instance definition before it can prepare or launch a server.' : 'Saving the Instance does not run setup or start the server. Settings remain editable until setup or execution begins.'}</p>
+        </div>
         <button type="button" class="close" disabled={frozen} aria-label="Continue to console without setup" onclick={() => transition('dismiss')}><X size={17} /></button>
       </header>
       <div class="validation-slot">
         {#if wizard && draft.kind && !identityLocked}
           <div class={['validation-summary', { invalid: Boolean(validationProblem) }]} role="status" aria-live="polite">
-            <div class="summary-copy"><strong>{validationProblem ? 'Check your settings' : frozen ? 'Saving Instance…' : flow.descriptionCurrent && description?.canSubmit ? 'Ready to save' : 'Checking parameters…'}</strong>
+            <div class="summary-copy"><strong>{validationHeading}</strong>
               <small>{validationProblem || (flow.descriptionCurrent && description?.canSubmit ? 'Review the values below, then save the Instance.' : 'Loading provider options and validating the current input.')}</small>
             </div>
             <div class="summary-action">{#if flow.errors.describe || catalogUnavailable}<button type="button" disabled={frozen} onclick={refreshDescription}>Retry</button>
@@ -399,7 +478,7 @@
               {/if}
                <button type="button" disabled={!draft.kind} aria-pressed={Boolean(draft.kind) && method === 'script'} class={{ active: Boolean(draft.kind) && method === 'script' }} onclick={() => selectLaunchMethod('script')}><FileInput size={16} /><strong>Script</strong></button>
                {#if draft.kind !== 'minecraft-java'}<button type="button" disabled={!draft.kind} aria-pressed={Boolean(draft.kind) && method === 'exec'} class={{ active: Boolean(draft.kind) && method === 'exec' }} onclick={() => selectLaunchMethod('exec')}><Terminal size={16} /><strong>Executable</strong></button>{/if}
-              </div><p class="method-help">{!draft.kind ? 'Choose a game to see its deployment methods.' : method === 'managed' ? imported ? 'Prepare verified provider output using your imported parameters. Review memory for this machine.' : 'Prepare verified provider output. Untouched fields use provider recommendations; review memory for this machine.' : method === 'existing-jar' ? java?.mode === 'argfile' ? 'Use the imported Java argument files for this server.' : 'Launch this server from an existing JAR.' : method === 'script' ? 'Run an explicitly selected Unix or Windows launcher.' : 'Run one executable directly without a shell command string.'}</p></section>
+              </div><p class="method-help">{methodHelp}</p></section>
             {#if draft.kind}
             <section><h3>3 · Launch details</h3><div class="fields">
               <label>Name<input data-field="name" aria-invalid={hasIssue('name')} aria-describedby={issueId('name')} value={draft.name ?? ''} oninput={(event) => changeField('name', event.currentTarget.value || null)} />{@render fieldIssues('name')}</label>

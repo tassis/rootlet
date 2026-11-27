@@ -134,12 +134,12 @@ test('unused Instance choices preserve input without discard, remain editable af
     assert.equal(values().Name, 'Keep this server');
     assert.equal(values()['Initial RAM'], '2G');
     assert.equal(values()['JVM arguments'], '-Dlabel="My server"');
-    // A carried Managed recommendation is optional metadata for an external
-    // JAR. Explicitly clear it before testing unrelated platform edits.
-    wait(`document.querySelector('[data-field="config.version"]')?.tagName !== 'SELECT'`);
-    if (evaluate(`Boolean(document.querySelector('input[data-field="config.version"]'))`)) browser('fill', 'input[data-field="config.version"]', '');
     // Selecting a platform for the first time must also preserve typed input.
     browser('select', 'select[aria-label="Platform"]', 'vanilla');
+    wait(`document.querySelector('.summary-copy strong')?.textContent === 'Ready to save'`);
+    // A carried Managed recommendation is optional metadata for an external
+    // JAR. Clear it only after the external description is current.
+    if (evaluate(`Boolean(document.querySelector('input[data-field="config.version"]'))`)) browser('fill', 'input[data-field="config.version"]', '');
     assert.equal(values().Name, 'Keep this server');
     assert.equal(values()['Maximum RAM'], '6G');
     browser('select', 'select[aria-label="Platform"]', 'fabric');
@@ -228,6 +228,13 @@ test('unused Instance choices preserve input without discard, remain editable af
     fill('JVM arguments', '-Dlabel="My server"');
     fill('Name', 'Final typed server');
     wait(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Create Instance' && !b.disabled)`);
+    // The intervening Managed round-trip may introduce an untouched version
+    // recommendation if there was no metadata field to clear earlier. Clear
+    // the final, freshly described external draft before unrelated saved edits.
+    if (evaluate(`Boolean(document.querySelector('input[data-field="config.version"]'))`)) {
+      browser('fill', 'input[data-field="config.version"]', '');
+      wait(`[...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Create Instance' && !b.disabled)`);
+    }
     for (const [width, height] of [[1280, 900], [390, 844]]) {
       browser('set', 'viewport', String(width), String(height));
       const valid = geometry();
@@ -285,6 +292,7 @@ test('unused Instance choices preserve input without discard, remain editable af
     assert.equal(configuration.identityLocked, false);
     assert.equal(configuration.definition.name, 'Final typed server');
     assert.equal(configuration.definition.config.platform, 'vanilla');
+    assert.ok(!configuration.definition.config.version, 'Explicitly cleared external-version metadata must not persist as hidden data.');
     assert.equal(configuration.definition.process.java.jar, 'server.jar');
     assert.equal(configuration.definition.process.java.initialHeap, '2G');
     assert.equal(configuration.definition.process.java.maximumHeap, '6G');
@@ -335,6 +343,21 @@ test('unused Instance choices preserve input without discard, remain editable af
     wait(`(()=>{const label=[...document.querySelectorAll('dialog label')].find(l=>l.firstChild.textContent.trim()==='Name');return label?.querySelector('input')?.value === 'Final typed server';})()`);
     assert.equal(evaluate('document.querySelector("select[aria-label=Runtime]").value'), retainedRuntime, 'An absent saved runtime must not silently become Auto.');
     assert.equal(evaluate('document.querySelector("select[aria-label=Runtime]").disabled'), false);
+    // Conflict recovery keeps the attempted draft until an explicit reload;
+    // that complete saved snapshot must then clear obsolete raw presentation.
+    fill('Server arguments', '--scratch "Unsaved session"');
+    const beforeConflict = await fetch(new URL('/api/v1/instance/configuration', base)).then(response=>response.json());
+    const concurrent = await fetch(new URL('/api/v1/instance/configuration', base), { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ expectedExists:true, revision:beforeConflict.revision, definition:{...beforeConflict.definition,name:'Concurrent saved name'}, local:beforeConflict.local }) });
+    assert.equal(concurrent.status, 200);
+    wait(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Save Instance' && !b.disabled)`);
+    click('Save Instance');
+    browser('wait', '--text', 'Reload saved Instance');
+    assert.equal(values()['Server arguments'], '--scratch "Unsaved session"');
+    click('Reload saved Instance');
+    wait(`document.querySelector('[data-field="name"]')?.value === 'Concurrent saved name'`);
+    assert.equal(values()['Server arguments'], 'nogui --name "My world"');
+    assert.equal(evaluate('document.querySelector("select[aria-label=Runtime]").value'), retainedRuntime);
+    fill('Name', 'Final typed server');
     browser('select', 'select[aria-label="Platform"]', 'fabric');
     assert.equal(values().Name, 'Final typed server');
     assert.equal(values()['Initial RAM'], '2G');
